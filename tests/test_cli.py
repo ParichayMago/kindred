@@ -664,6 +664,101 @@ class BaptismAndBurialTest(KindredTestCase):
                       self.fails("edit", "1", "--burial-date", "12/1/1890"))
 
 
+class FindTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("Seán O’Donovan", "--birth-date", "abt 1820",
+                 "--birth-place", "Castlehaven, Co. Cork",
+                 "--burial-date", "1890", "--burial-place", "Castlehaven"),  # 1
+                ("Máire Ní Shúilleabháin", "--baptism-date", "1822",
+                 "--baptism-place", "Castletownshend"),                     # 2
+                ("Harold Hadley", "--birth-date", "1901"),                  # 3
+                ("Harold James Hadley", "--birth-date", "1930"),            # 4
+                ("William Hadley", "--death-place", "Castlehaven"),         # 5
+                ("Sean Hadley", "--birth-date", "1899"),                    # 6
+                ("Ann Chadley",)]:                                          # 7
+            self.ok("add", *argv)
+        self.ok("marriage", "--husband", "1", "--wife", "2",
+                "--date", "1845", "--place", "St Barrahane, Castlehaven")
+
+    def test_find_by_part_of_a_name(self):
+        self.assertEqual(self.ok("find", "hadley"),
+                         "   Name                 Born  Died\n"
+                         "7  Ann Chadley\n"
+                         "6  Sean Hadley          1899\n"
+                         "3  Harold Hadley        1901\n"
+                         "4  Harold James Hadley  1930\n"
+                         "5  William Hadley\n")
+
+    def test_find_ignores_accents_and_apostrophes(self):
+        self.assertEqual(self.ok("find", "sean"),
+                         "   Name            Born      Died\n"
+                         "6  Sean Hadley     1899\n"
+                         "1  Seán O’Donovan  abt 1820  bur 1890\n")
+        self.assertIn("1  Seán O’Donovan", self.ok("find", "o'donovan"))
+        self.assertIn("2  Máire", self.ok("find", "maire", "shuilleabhain"))
+
+    def test_find_needs_every_word(self):
+        self.assertEqual(self.ok("find", "harold", "hadley"),
+                         "   Name                 Born  Died\n"
+                         "3  Harold Hadley        1901\n"
+                         "4  Harold James Hadley  1930\n")
+        self.assertEqual(self.ok("find", "harold sean"),
+                         "No one's name matches \"harold sean\".\n")
+
+    def test_find_by_place(self):
+        self.assertEqual(
+            self.ok("find", "--place", "castlehaven"),
+            "   Name                    Event    Date        Place\n"
+            "5  William Hadley          Died                 Castlehaven\n"
+            "1  Seán O’Donovan          Born     about 1820  "
+            "Castlehaven, Co. Cork\n"
+            "1  Seán O’Donovan          Married  1845        "
+            "St Barrahane, Castlehaven\n"
+            "1  Seán O’Donovan          Buried   1890        Castlehaven\n"
+            "2  Máire Ní Shúilleabháin  Married  1845        "
+            "St Barrahane, Castlehaven\n")
+        self.assertIn("Baptised  1822  Castletownshend",
+                      self.ok("find", "--place", "castletown"))
+        self.assertEqual(self.ok("find", "--place", "dublin"),
+                         "Nothing is recorded at a place matching "
+                         "\"dublin\".\n")
+
+    def test_find_needs_something_to_look_for(self):
+        self.assertIn("Give some letters or numbers to look for.",
+                      self.fails("find", "'"))
+
+    def test_show_by_name(self):
+        self.assertEqual(self.ok("show", "harold", "james"),
+                         self.ok("show", "4"))
+        self.assertEqual(self.ok("show", "o'donovan"), self.ok("show", "1"))
+
+    def test_show_prefers_the_exact_name(self):
+        self.assertEqual(self.ok("show", "Harold Hadley"), self.ok("show", "3"))
+
+    def test_show_lists_several_matches(self):
+        self.assertEqual(self.ok("show", "harold"),
+                         "2 people match \"harold\". Choose one by number, "
+                         "e.g. kindred show 3\n"
+                         "\n"
+                         "   Name                 Born  Died\n"
+                         "3  Harold Hadley        1901\n"
+                         "4  Harold James Hadley  1930\n")
+
+    def test_show_two_people_with_the_same_name(self):
+        self.ok("add", "Harold Hadley", "--birth-date", "1950")
+        self.assertTrue(self.ok("show", "harold hadley").startswith(
+            "3 people match \"harold hadley\"."))
+
+    def test_show_no_match(self):
+        self.assertIn("No one's name matches \"nobody\".",
+                      self.fails("show", "nobody"))
+
+
 class UpgradeTest(KindredTestCase):
 
     def test_first_format_database_is_upgraded_and_kept(self):

@@ -9,6 +9,7 @@ from pathlib import Path
 from kindred import db
 from kindred.dates import DateError, EXAMPLES, parse_date
 from kindred.names import surname
+from kindred.search import fold, matches, query_words
 
 DB_ENV = "KINDRED_DB"
 
@@ -69,9 +70,28 @@ def _parser():
 
     show = commands.add_parser(
         "show", parents=[db_option], help="show a person's page",
-        description="Show a person's page.")
-    show.add_argument("id", type=int, help="the person's number")
+        description="Show a person's page, by their number or by their "
+                    "name. If more than one person's name matches, they are "
+                    "listed so you can choose by number.",
+        epilog="Examples: kindred show 14; kindred show harold hadley")
+    show.add_argument("who", nargs="+", metavar="NUMBER or NAME",
+                      help="the person's number, or all or part of their name")
     show.set_defaults(run=_show)
+
+    find = commands.add_parser(
+        "find", parents=[db_option], help="find people by name or place",
+        description="Find people whose name matches, or with --place, "
+                    "everyone with anything recorded at a matching place. "
+                    "Capitals, accents and apostrophes don't matter, and "
+                    "every word given has to match: \"sean\" finds Seán, "
+                    "\"william hadley\" finds William Henry Hadley.",
+        epilog="Examples: kindred find hadley; "
+               "kindred find --place castlehaven")
+    find.add_argument("words", nargs="+", metavar="TEXT",
+                      help="all or part of a name, or of a place")
+    find.add_argument("--place", action="store_true",
+                      help="search places instead of names")
+    find.set_defaults(run=_find)
 
     edit = commands.add_parser(
         "edit", parents=[db_option],
@@ -212,12 +232,95 @@ def _place_option(text):
 
 
 def _show(args, out):
+    text = " ".join(args.who)
     conn = db.open_existing(_db_path(args))
-    person = db.get_person(conn, args.id)
-    conn.close()
-    if person is None:
-        raise UsageError(f"There is no person {args.id}.")
+    try:
+        if text.strip().isdigit():
+            person = db.get_person(conn, int(text))
+            if person is None:
+                raise UsageError(f"There is no person {int(text)}.")
+        else:
+            found = _people_named(conn, text)
+            if not found:
+                raise UsageError(f'No one\'s name matches "{text}".')
+            exact = [p for p in found if query_words(p.name) == _words(text)]
+            if len(exact) == 1:
+                found = exact
+            if len(found) > 1:
+                print(f'{len(found)} people match "{text}". Choose one by '
+                      f'number, e.g. kindred show {found[0].id}\n', file=out)
+                _print_people(found, out)
+                return
+            person = db.get_person(conn, found[0].id)
+    finally:
+        conn.close()
     _print_page(person, out)
+
+
+def _find(args, out):
+    text = " ".join(args.words)
+    conn = db.open_existing(_db_path(args))
+    try:
+        if args.place:
+            _find_place(conn, text, out)
+            return
+        found = _people_named(conn, text)
+    finally:
+        conn.close()
+    if not found:
+        print(f'No one\'s name matches "{text}".', file=out)
+        return
+    _print_people(found, out)
+
+
+def _people_named(conn, text):
+    words = _words(text)
+    return sorted((p for p in db.list_people(conn) if matches(words, p.name)),
+                  key=_family_order)
+
+
+def _words(text):
+    words = query_words(text)
+    if not words:
+        raise UsageError("Give some letters or numbers to look for.")
+    return words
+
+
+_KIND_ORDER = ("birth", "baptism", "marriage", "death", "burial")
+
+
+def _find_place(conn, text, out):
+    words = _words(text)
+    people = {p.id: p for p in db.list_people(conn)}
+    found = []  # (person, kind, date, place)
+    for person in people.values():
+        for event in person.events:
+            if event.place and matches(words, event.place):
+                found.append((person, event.kind, event.date, event.place))
+    for husband_id, wife_id, date, place in db.list_marriages(conn):
+        if place and matches(words, place):
+            for spouse_id in (husband_id, wife_id):
+                found.append((people[spouse_id], "marriage", date, place))
+    if not found:
+        print(f'Nothing is recorded at a place matching "{text}".', file=out)
+        return
+
+    found.sort(key=lambda row: (
+        _family_order(row[0]), row[2] is None,
+        row[2].sort_key if row[2] else 0, _KIND_ORDER.index(row[1])))
+    labels = dict(_EVENT_LABELS, marriage="Married")
+    rows = [(str(person.id), person.name, labels[kind], str(date or ""), place)
+            for person, kind, date, place in found]
+    _print_table([("", "Name", "Event", "Date", "Place")] + rows, out,
+                 right_aligned={0}, indent="")
+
+
+def _print_people(people, out):
+    """Numbers, names and years, in the order given."""
+    rows = [(str(p.id), p.name, _year(p, "birth"), _year(p, "death"))
+            for p in people]
+    _print_table([("", "Name", "Born", "Died")] + rows, out,
+                 right_aligned={0}, indent="")
 
 
 def _edit(args, out):
@@ -368,28 +471,20 @@ def _list(args, out):
         print("No one has been added yet.", file=out)
         return
 
-    rows = [(str(p.id), p.name, _year(p, "birth"), _year(p, "death"))
-            for p in sorted(people, key=_family_order)]
-    header = ("", "Name", "Born", "Died")
-    widths = [max(len(row[i]) for row in [header] + rows) for i in range(3)]
-    for number, name, born, died in [header] + rows:
-        line = (f"{number:>{widths[0]}}  {name:<{widths[1]}}  "
-                f"{born:<{widths[2]}}  {died}")
-        print(line.rstrip(), file=out)
+    _print_people(sorted(people, key=_family_order), out)
 
 
 def _family_order(person):
     """By surname, then oldest first; one-word names and unknown births last."""
     family = surname(person.name)
-    return (family == "", family.casefold()) + _oldest_first(person)
+    return (family == "", fold(family)) + _oldest_first(person)
 
 
 def _oldest_first(person):
     """By birth, or baptism if there's no birth date; unknown last."""
     date, _ = _dated(person, "birth")
     birth_key = date.sort_key if date else None
-    return (birth_key is None, birth_key or 0, person.name.casefold(),
-            person.id)
+    return (birth_key is None, birth_key or 0, fold(person.name), person.id)
 
 
 def _dated(person, kind):

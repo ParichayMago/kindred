@@ -122,6 +122,31 @@ date when there is no birth date. People with neither come after the rest of
 their surname, and people with a one-word name such as "Mary" come at the very
 end.
 
+## Finding people
+
+Find people by any part of their name. Capitals, accents and apostrophes don't
+matter, so `sean` finds Seán and `odonovan` finds O’Donovan, and when you give
+several words every one has to match:
+
+    kindred find hadley
+    kindred find harold hadley
+
+Find everyone with a birth, baptism, marriage, death or burial recorded at a
+place, matched the same way:
+
+    kindred find --place castlehaven
+
+       Name                    Event    Date        Place
+    5  William Hadley          Died                 Castlehaven
+    1  Seán O’Donovan          Born     about 1820  Castlehaven, Co. Cork
+    1  Seán O’Donovan          Married  1845        St Barrahane, Castlehaven
+
+`show` takes a name as well as a number. If only one person matches, or only
+one has exactly that name, their page is shown; otherwise the matches are
+listed so you can choose by number:
+
+    kindred show harold hadley
+
 ## Corrections
 
 Each of these says what it changed and shows the page afterwards.

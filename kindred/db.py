@@ -300,6 +300,14 @@ def list_people(conn):
     return list(people.values())
 
 
+def list_marriages(conn):
+    """Every marriage, as (husband id, wife id, date, place)."""
+    return [(husband_id, wife_id, parse_date(date) if date else None, place)
+            for husband_id, wife_id, date, place in conn.execute(
+                "SELECT husband_id, wife_id, date, place FROM marriage"
+                " ORDER BY id")]
+
+
 def set_parents(conn, child_id, parents, remove=()):
     """Record a child's parents, given as {"father": id, "mother": id}.
 
