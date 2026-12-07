@@ -184,13 +184,73 @@ their children are set out under whichever of them comes first, and the second
 time the reader is pointed back to them. `descendants` takes a name as well as
 a number.
 
+## Family sheets
+
+A family sheet sets out one couple and their children, with the sources
+behind each line. Give either of the couple:
+
+    kindred family 24
+
+    Husband  William Hadley (24)  abt 1842–1868
+      Born      about 1842  Sedgley              [1, 2]
+      Baptised  6 Mar 1842  All Saints, Sedgley  [2]
+      Died      9 Aug 1868  Bradford, Yorkshire
+      Buried    not recorded
+      Father    William Hadley (35)  1815–1880   [2]
+      Mother    Hannah Bate (36)  b. 1818        [2]
+
+    Wife  Mary Ann Round (25)  b. abt 1843
+      Born      about 1843  Coseley, Staffordshire  [3]
+      Baptised  not recorded
+      Died      not recorded
+      Buried    not recorded
+      Father    not recorded
+      Mother    not recorded
+
+    Married  25 Dec 1863  St Mary, Sedgley  [4]
+
+    Children
+      1  Ann Hadley (15)  b. 1865
+           Born     Mar 1865  Sedgley
+           Died     not recorded
+           Married  John Kelly (52)  1885  Dudley  [5]
+      2  Thomas Hadley (16)  bap 1867–bur 1867
+           Baptised  2 Feb 1867
+           Buried    1867
+
+    Sources
+      [1]  1851 census of Sedgley, HO 107/2029 folio 112 page 14
+      [2]  All Saints baptism register, entry 312
+      [3]  1851 census of Sedgley, HO 107/2029 folio 118 page 3
+      [4]  St Mary marriage register, entry 41
+      [5]  St Mary marriage register, entry 210
+
+The numbers in brackets say which sources each line rests on. They are
+numbered for this sheet, in the order they first appear, and are not the
+sources' numbers in `kindred source list`. Each entry in a source gets its own
+number, so two pages of the same census are listed apart. A line with no
+number has no source.
+
+The husband (or father) comes first and the wife (or mother) second. Anything
+not yet recorded about either of them is shown as "not recorded", as a
+reminder of what to look for. Each child, oldest first, has their birth (or
+baptism, when there's no birth) and death (or burial), and every marriage,
+by date. If the person you give has more than one husband, wife or partner,
+Kindred lists them; choose one with `--spouse`:
+
+    kindred family 24 --spouse 25
+
+A couple with children but no marriage recorded is headed Father and Mother
+instead, with "No marriage recorded".
+
 ## Printing charts
 
-Save either chart as a PDF on A4, ready to print, with `--pdf` and the file
-name you want:
+Save either chart, or a family sheet, as a PDF on A4, ready to print, with
+`--pdf` and the file name you want:
 
     kindred ancestors 1 --pdf ~/Research/helen-ancestors.pdf
     kindred descendants 35 --pdf ~/Research/william-descendants.pdf
+    kindred family 24 --spouse 25 --pdf ~/Research/hadley-round.pdf
 
 The first page is headed with whose chart it is, such as "Ancestors of Helen
 Margaret Hadley (1)", and the date it was made. Each page has that title and

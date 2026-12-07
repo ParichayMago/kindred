@@ -117,6 +117,28 @@ def _parser():
     _add_pdf_option(descendants)
     descendants.set_defaults(run=_descendants)
 
+    family = commands.add_parser(
+        "family", parents=[db_option], help="show a family sheet for a couple",
+        description="Show a family sheet for a couple: each of them in "
+                    "full, with their birth, baptism, death, burial and "
+                    "parents; their marriage; and each of their children, "
+                    "with their birth, death and marriages. The sources "
+                    "each line rests on are numbered and listed at the "
+                    "foot. Choose one of the couple by number or name, as "
+                    "with show, and the other with --spouse if there is "
+                    "more than one.",
+        epilog="Examples: kindred family 24; kindred family 24 --spouse 25; "
+               "kindred family 24 --spouse 25 --pdf hadley-round.pdf")
+    family.add_argument(
+        "who", nargs="+", metavar="NUMBER or NAME",
+        help="one of the couple's number, or all or part of their name")
+    family.add_argument(
+        "--spouse", type=int, metavar="NUMBER",
+        help="the other of the couple: a husband or wife, or the other "
+             "parent of children; needed when there is more than one")
+    _add_pdf_option(family)
+    family.set_defaults(run=_family)
+
     find = commands.add_parser(
         "find", parents=[db_option], help="find people by name or place",
         description="Find people whose name matches, or with --place, "
@@ -569,6 +591,157 @@ def _descendant_lines(person, generation, indent, set_out):
 def _named(person):
     """A person's name and number, and their years."""
     return f"{person}  {_lifespan(person)}".rstrip()
+
+
+def _family(args, out):
+    conn = db.open_existing(_db_path(args))
+    try:
+        person_id = _chosen_person(conn, args.who, "family", out)
+        if person_id is None:
+            return
+        person = db.get_person(conn, person_id)
+        families = [f for f in _families(person) if f.partner]
+        if args.spouse is not None:
+            families = [f for f in families if f.partner.id == args.spouse]
+            if not families:
+                other = db.get_person(conn, args.spouse)
+                if other is None:
+                    raise UsageError(f"There is no person {args.spouse}.")
+                raise UsageError(
+                    f"{other} isn't recorded as the husband or wife of "
+                    f"{person}, or as the other parent of a child of "
+                    f"theirs.")
+        elif not families:
+            raise UsageError(f"No husband, wife or other parent of a child "
+                             f"is recorded for {person}.")
+        elif len(families) > 1:
+            print(f"{person} has more than one family. Choose one with "
+                  f"--spouse, e.g. kindred family {person.id} --spouse "
+                  f"{families[0].partner.id}\n", file=out)
+            _print_table([(str(f.partner.id), f.partner.name,
+                           _lifespan(f.partner), _married(f.marriage))
+                          for f in families], out, right_aligned={0},
+                         indent="")
+            return
+        [family] = families
+        partner = db.get_person(conn, family.partner.id)
+        children = [db.get_person(conn, child.id) for child in
+                    sorted(family.children, key=_oldest_first)]
+    finally:
+        conn.close()
+    if family.partner_role in ("husband", "father"):
+        husband, wife = partner, person
+    else:
+        husband, wife = person, partner
+    _show_chart(f"Family of {husband} and {wife}",
+                _family_sheet(husband, wife, family.marriage, children),
+                args, out)
+
+
+def _married(marriage):
+    """When a marriage was, for choosing between families."""
+    if marriage is None:
+        return "no marriage recorded"
+    return f"m. {marriage.date.year_text}" if marriage.date else "married"
+
+
+class _SourceNumbers:
+    """Numbers for the sources cited on a sheet, in the order they first
+    appear. A source cited with different references, such as two entries in
+    one register, has a number for each."""
+
+    def __init__(self):
+        self.numbers = {}  # (source id, reference): (number, citation)
+
+    def mark(self, citations):
+        """The numbers of the citations, as "[1, 3]", or "" if none."""
+        numbers = []
+        for citation in citations:
+            key = (citation.source_id, citation.reference)
+            if key not in self.numbers:
+                self.numbers[key] = (len(self.numbers) + 1, citation)
+            number = self.numbers[key][0]
+            if number not in numbers:
+                numbers.append(number)
+        return f"[{', '.join(map(str, numbers))}]" if numbers else ""
+
+    def lines(self):
+        width = len(str(len(self.numbers))) + 2
+        return [f"  {f'[{number}]':>{width}}  {citation}"
+                for number, citation in self.numbers.values()]
+
+
+def _family_sheet(husband, wife, marriage, children):
+    """The lines of a family sheet for a couple and their children, with the
+    sources each line rests on numbered, and listed at the end."""
+    sources = _SourceNumbers()
+    lines = []
+    headings = ("Husband", "Wife") if marriage else ("Father", "Mother")
+    for heading, who in zip(headings, (husband, wife)):
+        lines.append(f"{heading}  {_named(who)}")
+        rows = [_event_row(label, who.event(kind), sources)
+                for kind, label in _EVENT_LABELS.items()]
+        for role in db.ROLES:
+            parent = who.parents.get(role)
+            rows.append((role.capitalize(),
+                         _named(parent) if parent else "not recorded",
+                         sources.mark(who.parent_citations.get(role, ()))))
+        lines += _sheet_rows(rows, "  ")
+        lines.append("")
+
+    if marriage:
+        lines += _sheet_rows([_event_row("Married", marriage, sources)], "")
+    else:
+        lines.append("No marriage recorded")
+    lines.append("")
+
+    if not children:
+        lines.append("No children recorded")
+    else:
+        lines.append("Children")
+    width = len(str(len(children)))
+    for number, child in enumerate(children, 1):
+        lines.append(f"  {number:>{width}}  {_named(child)}")
+        rows = []
+        for kind, stand_in in (("birth", "baptism"), ("death", "burial")):
+            event = child.event(kind) or child.event(stand_in)
+            label = _EVENT_LABELS[event.kind if event else kind]
+            rows.append(_event_row(label, event, sources))
+        for married in sorted(child.marriages, key=lambda m: (
+                m.date is None, m.date.sort_key if m.date else 0)):
+            details = [str(married.date or ""), married.place or ""]
+            rows.append(("Married", "  ".join(
+                [str(married.spouse)] + [d for d in details if d]),
+                sources.mark(married.citations)))
+        lines += _sheet_rows(rows, " " * (width + 6))
+
+    if sources.numbers:
+        lines += ["", "Sources"] + sources.lines()
+    return lines
+
+
+def _event_row(label, fact, sources):
+    """A row for an event or marriage: its label, date and place, and the
+    numbers of its sources. The date and place are lined up with those of
+    the rows around it by _sheet_rows."""
+    if fact is None or (fact.date is None and not fact.place):
+        return (label, "not recorded", "")
+    return (label, (str(fact.date or ""), fact.place or ""),
+            sources.mark(fact.citations))
+
+
+def _sheet_rows(rows, indent):
+    """Lines for rows of a label, what it says and the sources' numbers, with
+    the dates and places of events lined up."""
+    dates = [row[1][0] for row in rows if isinstance(row[1], tuple)]
+    width = max(map(len, dates), default=0)
+    table = []
+    for label, text, mark in rows:
+        if isinstance(text, tuple):
+            date, place = text
+            text = f"{date:<{width}}  {place}".rstrip() if place else date
+        table.append((label, text, mark))
+    return _table_lines(table, indent=indent)
 
 
 def _find(args, out):

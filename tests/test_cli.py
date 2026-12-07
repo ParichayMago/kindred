@@ -439,6 +439,148 @@ class DescendantsTest(KindredTestCase):
         self.assertIn("no person 99", self.fails("descendants", "99"))
 
 
+class FamilySheetTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("William Hadley", "--birth-date", "about 1842",
+                 "--birth-place", "Sedgley", "--baptism-date", "6 Mar 1842",
+                 "--baptism-place", "All Saints, Sedgley",
+                 "--death-date", "9 Aug 1868",
+                 "--death-place", "Bradford, Yorkshire"),             # 1
+                ("Mary Ann Round", "--birth-date", "about 1843",
+                 "--birth-place", "Coseley, Staffordshire"),          # 2
+                ("William Hadley", "--birth-date", "1815",
+                 "--death-date", "1880"),                             # 3
+                ("Hannah Bate", "--birth-date", "1818"),              # 4
+                ("Ann Hadley", "--birth-date", "Mar 1865",
+                 "--birth-place", "Sedgley"),                         # 5
+                ("Thomas Hadley", "--baptism-date", "2 Feb 1867",
+                 "--burial-date", "1867"),                            # 6
+                ("Lucy Hadley",),                                     # 7
+                ("John Kelly",),                                      # 8
+                ("Emma Bate",),                                       # 9
+                ("George Price",)]:                                   # 10
+            self.ok("add", *argv)
+        self.ok("parents", "1", "--father", "3", "--mother", "4")
+        self.ok("marriage", "--husband", "1", "--wife", "2",
+                "--date", "25 Dec 1863", "--place", "St Mary, Sedgley")
+        for child in ("7", "6", "5"):
+            self.ok("parents", child, "--father", "1", "--mother", "2")
+        self.ok("marriage", "--husband", "8", "--wife", "5",
+                "--date", "1885", "--place", "Dudley")
+        self.ok("marriage", "--husband", "10", "--wife", "5",
+                "--date", "1880")
+        for title in ("1851 census of Sedgley", "All Saints baptism register",
+                      "St Mary marriage register"):
+            self.ok("source", "add", title)
+        for argv in [
+                ("1", "birth", "--source", "1", "--ref",
+                 "HO 107/2029 folio 112 page 14", "--date", "about 1842"),
+                ("1", "baptism", "--source", "2", "--ref", "entry 312"),
+                ("1", "parents", "--source", "2", "--ref", "entry 312"),
+                ("1", "birth", "--source", "2", "--ref", "entry 312"),
+                ("2", "birth", "--source", "1", "--ref",
+                 "HO 107/2029 folio 118 page 3"),
+                ("1", "marriage", "--spouse", "2", "--source", "3", "--ref",
+                 "entry 41"),
+                ("5", "marriage", "--spouse", "8", "--source", "3", "--ref",
+                 "entry 210")]:
+            self.ok("cite", *argv)
+
+    SHEET = (
+        "Husband  William Hadley (1)  abt 1842\u20131868\n"
+        "  Born      about 1842  Sedgley              [1, 2]\n"
+        "  Baptised  6 Mar 1842  All Saints, Sedgley  [2]\n"
+        "  Died      9 Aug 1868  Bradford, Yorkshire\n"
+        "  Buried    not recorded\n"
+        "  Father    William Hadley (3)  1815\u20131880    [2]\n"
+        "  Mother    Hannah Bate (4)  b. 1818         [2]\n"
+        "\n"
+        "Wife  Mary Ann Round (2)  b. abt 1843\n"
+        "  Born      about 1843  Coseley, Staffordshire  [3]\n"
+        "  Baptised  not recorded\n"
+        "  Died      not recorded\n"
+        "  Buried    not recorded\n"
+        "  Father    not recorded\n"
+        "  Mother    not recorded\n"
+        "\n"
+        "Married  25 Dec 1863  St Mary, Sedgley  [4]\n"
+        "\n"
+        "Children\n"
+        "  1  Ann Hadley (5)  b. 1865\n"
+        "       Born     Mar 1865  Sedgley\n"
+        "       Died     not recorded\n"
+        "       Married  George Price (10)  1880\n"
+        "       Married  John Kelly (8)  1885  Dudley  [5]\n"
+        "  2  Thomas Hadley (6)  bap 1867\u2013bur 1867\n"
+        "       Baptised  2 Feb 1867\n"
+        "       Buried    1867\n"
+        "  3  Lucy Hadley (7)\n"
+        "       Born  not recorded\n"
+        "       Died  not recorded\n"
+        "\n"
+        "Sources\n"
+        "  [1]  1851 census of Sedgley, HO 107/2029 folio 112 page 14\n"
+        "  [2]  All Saints baptism register, entry 312\n"
+        "  [3]  1851 census of Sedgley, HO 107/2029 folio 118 page 3\n"
+        "  [4]  St Mary marriage register, entry 41\n"
+        "  [5]  St Mary marriage register, entry 210\n")
+
+    def test_sheet_for_a_couple(self):
+        self.assertEqual(self.ok("family", "1"), self.SHEET)
+        # Either of the couple gives the same sheet, husband first.
+        self.assertEqual(self.ok("family", "mary", "ann", "round"),
+                         self.SHEET)
+
+    def test_choosing_between_families(self):
+        self.ok("marriage", "--husband", "1", "--wife", "9")
+        out = self.ok("family", "1")
+        self.assertEqual(out,
+                         "William Hadley (1) has more than one family. Choose "
+                         "one with --spouse, e.g. kindred family 1 --spouse "
+                         "2\n\n"
+                         "2  Mary Ann Round  b. abt 1843  m. 1863\n"
+                         "9  Emma Bate                    married\n")
+        self.assertEqual(self.ok("family", "1", "--spouse", "2"), self.SHEET)
+        self.assertTrue(self.ok("family", "1", "--spouse", "9").startswith(
+            "Husband  William Hadley (1)"))
+
+    def test_parents_who_did_not_marry(self):
+        self.ok("add", "Mary Kelly")                                  # 11
+        self.ok("parents", "11", "--father", "10", "--mother", "7")
+        out = self.ok("family", "7")
+        self.assertTrue(out.startswith(
+            "Father  George Price (10)\n"
+            "  Born      not recorded\n"))
+        self.assertIn("\nMother  Lucy Hadley (7)\n", out)
+        self.assertIn("\nNo marriage recorded\n\nChildren\n"
+                      "  1  Mary Kelly (11)\n", out)
+        self.assertNotIn("Sources", out)
+
+    def test_couple_without_children(self):
+        out = self.ok("family", "5", "--spouse", "10")
+        self.assertIn("\nMarried  1880\n\nNo children recorded\n", out)
+        self.assertNotIn("Sources", out)
+        out = self.ok("family", "5", "--spouse", "8")
+        self.assertIn("\nMarried  1885  Dudley  [1]\n\nNo children "
+                      "recorded\n", out)
+        self.assertIn("  [1]  St Mary marriage register, entry 210\n", out)
+
+    def test_no_family_or_the_wrong_one(self):
+        self.assertIn("No husband, wife or other parent of a child is "
+                      "recorded for Lucy Hadley (7).",
+                      self.fails("family", "7"))
+        self.assertIn("John Kelly (8) isn't recorded as the husband or wife "
+                      "of William Hadley (1)",
+                      self.fails("family", "1", "--spouse", "8"))
+        self.assertIn("no person 99", self.fails("family", "1", "--spouse",
+                                                 "99"))
+
+
 class MarriageTest(KindredTestCase):
 
     def setUp(self):

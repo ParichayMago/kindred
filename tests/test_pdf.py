@@ -187,6 +187,27 @@ class PdfTest(KindredTestCase):
         self.assertEqual(body_sizes(pages), {pdf.LARGEST})
         self.assert_within_margins(pages)
 
+    def test_family_sheet(self):
+        self.ok("source", "add", "St Mary marriage register")
+        self.ok("cite", "2", "marriage", "--source", "1", "--ref", "entry 41")
+        out = self.ok("family", "2", "--pdf", self.out)
+        self.assertEqual(out, f"Saved the family of Arthur Hadley (2) and "
+                              f"Edith Annie Parkes (3) to {self.out} "
+                              f"(1 page).\n")
+        [page] = read_pdf(self.out)
+        lines = page_text(page)
+        self.assertEqual(lines[:3], [
+            "Family of Arthur Hadley (2) and Edith Annie Parkes (3)",
+            "Made 7 Dec 2026",
+            "Husband  Arthur Hadley (2)  abt 1898\u20131962"])
+        self.assertIn("Married  1925  [1]", lines)
+        self.assertIn("1  Helen Margaret Hadley (1)  b. 1931", lines)
+        self.assertEqual(lines[-3:], [
+            "Sources", "[1]  St Mary marriage register, entry 41",
+            "Family of Arthur Hadley (2) and Edith Annie Parkes (3) "
+            "Page 1 of 1"])
+        self.assert_within_margins([page])
+
     def test_replaces_a_pdf_but_nothing_else(self):
         Path(self.out).write_bytes(b"%PDF-1.7 an old chart")
         self.ok("ancestors", "1", "--pdf", self.out)
