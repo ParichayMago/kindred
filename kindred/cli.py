@@ -206,10 +206,13 @@ def _parser():
                       help="the date the source gives for the fact")
     cite.add_argument("--place", metavar="PLACE",
                       help="the place the source gives for the fact")
+    cite.add_argument("--text", metavar="WORDING",
+                      help="the exact wording of the entry, e.g. \"William "
+                           "son of William and Hannah Hadley, nailer\"")
     cite.add_argument(
-        "--clear", action="append", default=[], choices=["date", "place"],
-        metavar="WHAT", help="forget the date or place recorded as given by "
-                             "the source")
+        "--clear", action="append", default=[],
+        choices=["date", "place", "text"], metavar="WHAT",
+        help="forget the date, place or wording recorded from the source")
     cite.add_argument(
         "--believe", action="append", default=[], nargs="?", const=None,
         choices=db.PARTS, metavar="WHAT",
@@ -698,10 +701,13 @@ def _print_source(source, out):
     found = sorted(source.citations, key=lambda row: (
         _family_order(row[0]), _KIND_ORDER.index(row[1]),
         row[2].reference or ""))
-    rows = [(str(person.id), person.name,
-             f"{kind.capitalize()}: {parent}" if parent else labels[kind])
-            + _given(citation) + (citation.reference or "",)
-            for person, kind, citation, parent in found]
+    rows = []
+    for person, kind, citation, parent in found:
+        rows.append((str(person.id), person.name,
+                     f"{kind.capitalize()}: {parent}" if parent
+                     else labels[kind])
+                    + _given(citation) + (citation.reference or "",))
+        rows += _wording(citation)
     _print_table(_without_empty(rows, (3, 4)), out, right_aligned={0})
 
 
@@ -715,36 +721,38 @@ def _given(citation):
 def _cite(args, out):
     if args.spouse is not None and args.fact != "marriage":
         raise UsageError("--spouse only goes with a marriage.")
-    if args.fact in _PARENT_FACTS and (args.date or args.place or args.clear
-                                       or args.believe):
-        raise UsageError("--date, --place, --clear and --believe go with a "
-                         "birth, baptism, marriage, death or burial, not "
-                         "with parents.")
+    if args.fact in _PARENT_FACTS and (
+            args.date or args.place or args.believe
+            or set(args.clear) - {"text"}):
+        raise UsageError("--date, --place, --believe and --clear date or "
+                         "place go with a birth, baptism, marriage, death or "
+                         "burial, not with parents.")
     if None in args.believe:
         raise UsageError(f"Say what you believe source {args.source} for: "
                          f"--believe date, --believe place, or both.")
-    if args.remove and (args.date or args.place or args.clear
+    if args.remove and (args.date or args.place or args.text or args.clear
                         or args.believe):
-        raise UsageError("--remove can't go with --date, --place, --clear or "
-                         "--believe.")
+        raise UsageError("--remove can't go with --date, --place, --text, "
+                         "--clear or --believe.")
     for what in args.clear:
         if getattr(args, what) is not None:
             raise UsageError(f"--{what} and --clear {what} can't go together.")
-    for what, text in (("reference", args.ref), ("date", args.date),
-                       ("place", args.place)):
-        if text is not None and not text.strip():
-            hint = ("Leave out --ref if the source has none."
-                    if what == "reference" else
-                    f"Leave out --{what} if the source doesn't give one.")
-            raise UsageError(f"The {what} is empty. {hint}")
+    for what, option, value in (("reference", "ref", args.ref),
+                                ("date", "date", args.date),
+                                ("place", "place", args.place),
+                                ("wording", "text", args.text)):
+        if value is not None and not value.strip():
+            raise UsageError(f"The {what} is empty. Leave out --{option} if "
+                             f"the source has none.")
     reference = _place_option(args.ref)
+    text = _place_option(args.text)
     date = _date_option(args.date, "Date")
     place = _place_option(args.place)
 
     conn = db.open_existing(_db_path(args))
     try:
         if args.fact in _PARENT_FACTS:
-            lines = _cite_parents(conn, args, reference)
+            lines = _cite_parents(conn, args, reference, text)
         elif args.remove:
             source, fact, removed, believed = db.uncite(
                 conn, args.id, args.fact, args.source, reference, args.spouse)
@@ -759,7 +767,7 @@ def _cite(args, out):
         else:
             result = db.cite(conn, args.id, args.fact, args.source, reference,
                              args.spouse, date, place, set(args.clear),
-                             set(args.believe))
+                             set(args.believe), text)
             lines = _cite_lines(result)
         person = db.get_person(conn, args.id)
     finally:
@@ -770,7 +778,7 @@ def _cite(args, out):
     _print_page(person, out)
 
 
-def _cite_parents(conn, args, reference):
+def _cite_parents(conn, args, reference, text):
     roles = _PARENT_FACTS[args.fact]
     if args.remove:
         source, child, removed = db.uncite_parents(
@@ -779,12 +787,24 @@ def _cite_parents(conn, args, reference):
                 f"{'citation' if count == 1 else f'{count} citations'} of "
                 f"{source} for {parent} as {role} of {child}."
                 for role, parent, count in removed]
-    source, child, cited = db.cite_parents(conn, args.id, roles, args.source,
-                                           reference)
-    return [f"Cited {source} for {parent} as {role} of {child}." if added
-            else f"Nothing changed: {source} was already cited for {parent} "
-                 f"as {role} of {child}."
-            for role, parent, added in cited]
+    source, child, cited = db.cite_parents(
+        conn, args.id, roles, args.source, reference, text, set(args.clear))
+    lines = []
+    for role, parent, added, change in cited:
+        what = f"{parent} as {role} of {child}"
+        if added:
+            lines.append(f"Cited {source} for {what}.")
+        elif change:
+            lines.append(_change(f"wording of source {source.id} for {what}",
+                                 *map(_quoted, change)))
+        else:
+            lines.append(f"Nothing changed: {source} was already cited for "
+                         f"{what} like this.")
+    return lines
+
+
+def _quoted(text):
+    return f"\u201c{text}\u201d" if text is not None else None
 
 
 def _cite_lines(result):
@@ -793,8 +813,12 @@ def _cite_lines(result):
     if result.added:
         lines.append(f"Cited {source} for {fact}.")
     for part, old, new in result.changes:
-        lines.append(_change(f"{part} source {source.id} gives for {fact}",
-                             old, new))
+        if part == "text":
+            lines.append(_change(f"wording of source {source.id} for {fact}",
+                                 _quoted(old), _quoted(new)))
+        else:
+            lines.append(_change(f"{part} source {source.id} gives for "
+                                 f"{fact}", old, new))
     for parts, before in result.believed:
         instead = f", instead of {before}" if before else ""
         lines.append(f"Believed {source} for the {' and '.join(parts)} of "
@@ -953,8 +977,10 @@ def _print_page(person, out):
             print(line, file=out)
             citations = person.parent_citations.get(role)
             if citations:
-                _print_table([(f"Source {c.source_id}", str(c))
-                              for c in citations], out, indent="      ")
+                rows = []
+                for c in citations:
+                    rows += [(f"Source {c.source_id}", str(c))] + _wording(c)
+                _print_table(rows, out, indent="      ")
     _print_families(person, out)
 
 
@@ -1038,19 +1064,34 @@ def _lifespan(person):
 
 def _citation_rows(citations):
     """Rows for the sources a fact rests on, to go beneath it, with the date
-    and place each gives beneath the fact's own."""
-    return [(f"    Source {c.source_id}",) + _given(c) + (str(c),)
-            for c in citations]
+    and place each gives beneath the fact's own, and its wording under it."""
+    rows = []
+    for c in citations:
+        rows.append((f"    Source {c.source_id}",) + _given(c) + (str(c),))
+        rows += _wording(c)
+    return rows
+
+
+class _Note(str):
+    """A line in a table printed beneath the row before it, starting under
+    the second column, and taking no part in the column widths."""
+
+
+def _wording(citation):
+    """A note with the citation's wording, if it has any."""
+    return [_Note(_quoted(citation.text))] if citation.text else []
 
 
 def _without_empty(rows, columns):
     """The rows without those of the columns given that are empty in all of
     them, so that a source's title isn't pushed along by a gap."""
-    if not any(row[-1] for row in rows):
+    table = [row for row in rows if not isinstance(row, _Note)]
+    if not any(row[-1] for row in table):
         return rows  # nothing follows the gap
-    kept = [i for i in range(len(rows[0]))
-            if i not in columns or any(row[i] for row in rows)]
-    return [tuple(row[i] for i in kept) for row in rows]
+    kept = [i for i in range(len(table[0]))
+            if i not in columns or any(row[i] for row in table)]
+    return [row if isinstance(row, _Note) else tuple(row[i] for i in kept)
+            for row in rows]
 
 
 def _print_table(rows, out, right_aligned=(), indent="  "):
@@ -1059,9 +1100,14 @@ def _print_table(rows, out, right_aligned=(), indent="  "):
 
 
 def _table_lines(rows, right_aligned=(), indent="  "):
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    table = [row for row in rows if not isinstance(row, _Note)]
+    widths = [max(len(row[i]) for row in table)
+              for i in range(len(table[0]))]
     lines = []
     for row in rows:
+        if isinstance(row, _Note):
+            lines.append(indent + " " * (widths[0] + 2) + row)
+            continue
         cells = [cell.rjust(width) if i in right_aligned else cell.ljust(width)
                  for i, (cell, width) in enumerate(zip(row, widths))]
         lines.append((indent + "  ".join(cells)).rstrip())

@@ -1345,7 +1345,7 @@ class ParentSourceTest(KindredTestCase):
         self.assertTrue(out.startswith(
             "Nothing changed: source 1 (All Saints baptism register) was "
             "already cited for Hannah Bate (3) as mother of William Hadley "
-            "(1).\n"))
+            "(1) like this.\n"))
         self.assertEqual(out.count("Source 1"), 1)
 
     def test_refusals(self):
@@ -1358,8 +1358,11 @@ class ParentSourceTest(KindredTestCase):
                  "No father is recorded for Joseph Hadley (4). Record one "
                  "first, e.g. kindred parents 4 --father NUMBER."),
                 (("1", "parents", "--source", "1", "--date", "1842"),
-                 "--date, --place, --clear and --believe go with a birth, "
-                 "baptism, marriage, death or burial, not with parents."),
+                 "--date, --place, --believe and --clear date or place go "
+                 "with a birth, baptism, marriage, death or burial, not with "
+                 "parents."),
+                (("1", "parents", "--source", "1", "--clear", "place"),
+                 "not with parents"),
                 (("1", "father", "--source", "1", "--believe", "date"),
                  "not with parents"),
                 (("1", "father", "--source", "1", "--spouse", "3"),
@@ -1433,6 +1436,133 @@ class ParentSourceTest(KindredTestCase):
                       self.ok("source", "list"))
         self.ok("source", "remove", "1", "--yes")
         self.assertNotIn("Source", self.ok("show", "1"))
+
+
+class WordingTest(KindredTestCase):
+
+    BAPTISM = "William son of William and Hannah Hadley, nailer"
+    CENSUS = "William Hadley, head, 36, nail maker, born Sedgley"
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        self.ok("add", "William Hadley", "--birth-date", "about 1815",
+                "--birth-place", "Sedgley", "--baptism-date", "6 Mar 1815")
+        self.ok("add", "William Hadley", "--birth-date", "1790")
+        self.ok("add", "Hannah Bate")
+        self.ok("parents", "1", "--father", "2", "--mother", "3")
+        self.ok("source", "add", "All Saints baptism register")     # 1
+        self.ok("source", "add", "1851 census of Sedgley")          # 2
+
+    def test_wording_shows_under_the_citation_on_the_page(self):
+        out = self.ok("cite", "1", "baptism", "--source", "1",
+                      "--ref", "entry 312", "--date", "6 Mar 1815",
+                      "--text", self.BAPTISM)
+        self.assertTrue(out.startswith(
+            "Cited source 1 (All Saints baptism register) for the baptism of "
+            "William Hadley (1).\n\n"))
+        self.ok("cite", "1", "birth", "--source", "2", "--ref", "HO 107/2029",
+                "--date", "about 1815", "--place", "Sedgley",
+                "--text", "  William Hadley, head,  36, nail maker, born "
+                           "Sedgley ")
+        self.ok("cite", "1", "parents", "--source", "1", "--ref", "entry 312",
+                "--text", self.BAPTISM)
+        self.assertEqual(self.ok("show", "1"),
+                         "William Hadley\n"
+                         "Person 1\n"
+                         "\n"
+                         "  Born          about 1815  Sedgley\n"
+                         "      Source 2  about 1815  Sedgley  1851 census of "
+                         "Sedgley, HO 107/2029\n"
+                         "                \u201c" + self.CENSUS + "\u201d\n"
+                         "  Baptised      6 Mar 1815\n"
+                         "      Source 1  6 Mar 1815           All Saints "
+                         "baptism register, entry 312\n"
+                         "                \u201c" + self.BAPTISM + "\u201d\n"
+                         "\n"
+                         "Parents\n"
+                         "  Father  2  William Hadley  b. 1790\n"
+                         "      Source 1  All Saints baptism register, "
+                         "entry 312\n"
+                         "                \u201c" + self.BAPTISM + "\u201d\n"
+                         "  Mother  3  Hannah Bate\n"
+                         "      Source 1  All Saints baptism register, "
+                         "entry 312\n"
+                         "                \u201c" + self.BAPTISM + "\u201d\n")
+
+    def test_wording_shows_on_the_source(self):
+        self.ok("cite", "1", "baptism", "--source", "1",
+                "--ref", "entry 312", "--text", self.BAPTISM)
+        self.ok("cite", "1", "father", "--source", "1",
+                "--ref", "entry 312", "--text", self.BAPTISM)
+        self.ok("cite", "1", "mother", "--source", "1", "--ref", "entry 312")
+        self.assertEqual(self.ok("source", "show", "1"),
+                         "All Saints baptism register\n"
+                         "Source 1\n"
+                         "\n"
+                         "  1  William Hadley  Baptised                    "
+                         "entry 312\n"
+                         "     \u201c" + self.BAPTISM + "\u201d\n"
+                         "  1  William Hadley  Father: William Hadley (2)  "
+                         "entry 312\n"
+                         "     \u201c" + self.BAPTISM + "\u201d\n"
+                         "  1  William Hadley  Mother: Hannah Bate (3)     "
+                         "entry 312\n")
+
+    def test_correcting_and_clearing_the_wording(self):
+        self.ok("cite", "1", "birth", "--source", "2", "--ref", "HO 107/2029")
+        out = self.ok("cite", "1", "birth", "--source", "2",
+                      "--text", "William Hadley, head, 35")
+        self.assertTrue(out.startswith(
+            "Added the wording of source 2 for the birth of William Hadley "
+            "(1): \u201cWilliam Hadley, head, 35\u201d.\n\n"))
+        out = self.ok("cite", "1", "birth", "--source", "2",
+                      "--text", self.CENSUS)
+        self.assertTrue(out.startswith(
+            "Changed the wording of source 2 for the birth of William Hadley "
+            "(1) from \u201cWilliam Hadley, head, 35\u201d to \u201c"
+            + self.CENSUS + "\u201d.\n\n"))
+        out = self.ok("cite", "1", "birth", "--source", "2",
+                      "--clear", "text")
+        self.assertTrue(out.startswith(
+            "Removed the wording of source 2 for the birth of William Hadley "
+            "(1): \u201c" + self.CENSUS + "\u201d.\n\n"))
+        self.assertNotIn("\u201c", out.split("\n\n", 1)[1])
+
+        self.ok("cite", "1", "mother", "--source", "1", "--text", "Hannah")
+        out = self.ok("cite", "1", "mother", "--source", "1",
+                      "--text", self.BAPTISM)
+        self.assertTrue(out.startswith(
+            "Changed the wording of source 1 for Hannah Bate (3) as mother of "
+            "William Hadley (1) from \u201cHannah\u201d to \u201c"
+            + self.BAPTISM + "\u201d.\n\n"))
+        out = self.ok("cite", "1", "mother", "--source", "1",
+                      "--clear", "text")
+        self.assertTrue(out.startswith("Removed the wording of source 1 for "
+                                       "Hannah Bate (3) as mother"))
+        self.assertNotIn("\u201c", out.split("\n\n", 1)[1])
+
+    def test_wording_refusals(self):
+        self.ok("cite", "1", "father", "--source", "1", "--ref", "entry 312")
+        self.ok("cite", "1", "father", "--source", "1", "--ref", "entry 313")
+        for argv, message in [
+                (("1", "birth", "--source", "1", "--text", " "),
+                 "The wording is empty. Leave out --text"),
+                (("1", "birth", "--source", "1", "--text", "x",
+                  "--clear", "text"),
+                 "--text and --clear text can't go together."),
+                (("1", "birth", "--source", "1", "--text", "x", "--remove"),
+                 "--remove can't go with"),
+                (("1", "father", "--source", "1", "--text", "x"),
+                 "Source 1 is cited 2 times for William Hadley (2) as father "
+                 "of William Hadley (1); say which with --ref: entry 312, "
+                 "entry 313."),
+                (("1", "mother", "--source", "1", "--clear", "text"),
+                 "Source 1 isn't cited for Hannah Bate (3) as mother of "
+                 "William Hadley (1), so there is nothing to clear.")]:
+            with self.subTest(argv):
+                self.assertIn(message, self.fails("cite", *argv))
 
 
 class UnsourcedTest(KindredTestCase):

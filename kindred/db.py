@@ -130,6 +130,11 @@ _UPGRADES = [
         ON parent_citation(child_id, role, parent_id);
     CREATE INDEX parent_citation_source ON parent_citation(source_id);
     """,
+    # The exact wording of the entry a citation points to.
+    """
+    ALTER TABLE citation ADD COLUMN text TEXT;
+    ALTER TABLE parent_citation ADD COLUMN text TEXT;
+    """,
 ]
 
 SCHEMA_VERSION = 1 + len(_UPGRADES)
@@ -157,6 +162,7 @@ class Citation:
     place: str | None = None
     believed_date: bool = False  # the fact's date follows this source
     believed_place: bool = False
+    text: str | None = None  # the exact wording of the entry
 
     def __str__(self):
         if self.reference:
@@ -400,11 +406,12 @@ def get_person(conn, person_id):
     person.parent_citations = {role: [] for role in person.parents}
     for role, *citation in conn.execute(
             "SELECT parent_citation.role, source.id, source.title,"
-            " parent_citation.reference FROM parent_citation"
+            " parent_citation.reference, NULL, NULL, 0, 0,"
+            " parent_citation.text FROM parent_citation"
             " JOIN source ON source.id = parent_citation.source_id"
             " WHERE parent_citation.child_id = ? ORDER BY parent_citation.id",
             (person_id,)):
-        person.parent_citations[role].append(Citation(*citation))
+        person.parent_citations[role].append(_citation(*citation))
     person.children = [people[i] for i in child_ids]
     for child_id, role, parent_id in childrens_parents:
         people[child_id].parents[role] = people[parent_id]
@@ -435,7 +442,8 @@ def _citations(conn, column, ids):
     for owner, *citation in conn.execute(
             f"SELECT citation.{column}, source.id, source.title,"
             f" citation.reference, citation.date, citation.place,"
-            f" citation.believed_date, citation.believed_place FROM citation"
+            f" citation.believed_date, citation.believed_place, citation.text"
+            f" FROM citation"
             f" JOIN source ON source.id = citation.source_id"
             f" WHERE citation.{column} IN ({marks}) ORDER BY citation.id",
             ids):
@@ -444,10 +452,10 @@ def _citations(conn, column, ids):
 
 
 def _citation(source_id, title, reference, date, place, believed_date,
-              believed_place):
+              believed_place, text):
     return Citation(source_id, title, reference,
                     parse_date(date) if date else None, place,
-                    bool(believed_date), bool(believed_place))
+                    bool(believed_date), bool(believed_place), text)
 
 
 def list_people(conn):
@@ -763,7 +771,8 @@ def get_source(conn, source_id):
         return None
     source = Source(*row)
     details = ("citation.reference, citation.date, citation.place,"
-               " citation.believed_date, citation.believed_place, NULL")
+               " citation.believed_date, citation.believed_place,"
+               " citation.text, NULL")
     found = conn.execute(
         f"SELECT event.person_id, event.kind, {details}"
         f" FROM citation JOIN event ON event.id = citation.event_id"
@@ -775,7 +784,8 @@ def get_source(conn, source_id):
         f"   ON spouse.id IN (marriage.husband_id, marriage.wife_id)"
         f" WHERE citation.source_id = ?"
         f" UNION ALL"
-        f" SELECT child_id, role, reference, NULL, NULL, 0, 0, parent_id"
+        f" SELECT child_id, role, reference, NULL, NULL, 0, 0, text,"
+        f" parent_id"
         f" FROM parent_citation WHERE source_id = ?",
         (source.id, source.id, source.id)).fetchall()
     people = _load(conn, list({row[0] for row in found}
@@ -811,12 +821,13 @@ class CiteResult:
 
 
 def cite(conn, person_id, kind, source_id, reference=None, spouse_id=None,
-         date=None, place=None, clear=(), believe=()):
+         date=None, place=None, clear=(), believe=(), text=None):
     """Rest one of a person's facts on a source, saying what it says.
 
     kind is one of FACT_KINDS; for a marriage, spouse_id says which one when
     the person has more than one. date and place are what the source gives
-    for the fact; clear holds "date" or "place" to forget. Without a
+    for the fact, and text the exact wording of its entry; clear holds
+    "date", "place" or "text" to forget. Without a
     reference, the fact's one citation of the source is the one meant, if
     there is one.
 
@@ -839,9 +850,10 @@ def cite(conn, person_id, kind, source_id, reference=None, spouse_id=None,
         result = CiteResult(source, fact.description)
 
         rows = conn.execute(
-            f"SELECT id, reference, date, place, believed_date, believed_place"
-            f" FROM citation WHERE source_id = ? AND {fact.column} = ?"
-            f" ORDER BY id", (source.id, fact.id)).fetchall()
+            f"SELECT id, reference, date, place, text, believed_date,"
+            f" believed_place FROM citation"
+            f" WHERE source_id = ? AND {fact.column} = ? ORDER BY id",
+            (source.id, fact.id)).fetchall()
         if reference is not None:
             rows = [row for row in rows if row[1] == reference]
         if len(rows) > 1:
@@ -850,16 +862,19 @@ def cite(conn, person_id, kind, source_id, reference=None, spouse_id=None,
                 f"Source {source.id} is cited {len(rows)} times for "
                 f"{fact.description}; say which with --ref: {references}.")
         if rows:
-            citation_id, _, old_date, old_place, *flags = rows[0]
+            citation_id, _, old_date, old_place, old_text, *flags = rows[0]
             was = {part for part, flag in zip(PARTS, flags) if flag}
             new_date = None if "date" in clear else (date_text or old_date)
             new_place = None if "place" in clear else (place or old_place)
+            new_text = None if "text" in clear else (text or old_text)
             result.changes = [
                 (part, old, new) for part, old, new in (
                     ("date", old_date, new_date),
-                    ("place", old_place, new_place)) if old != new]
-            conn.execute("UPDATE citation SET date = ?, place = ? WHERE id = ?",
-                         (new_date, new_place, citation_id))
+                    ("place", old_place, new_place),
+                    ("text", old_text, new_text)) if old != new]
+            conn.execute(
+                "UPDATE citation SET date = ?, place = ?, text = ?"
+                " WHERE id = ?", (new_date, new_place, new_text, citation_id))
         else:
             if clear:
                 raise DatabaseError(
@@ -868,8 +883,9 @@ def cite(conn, person_id, kind, source_id, reference=None, spouse_id=None,
             new_date, new_place, was = date_text, place, set()
             citation_id = conn.execute(
                 f"INSERT INTO citation (source_id, {fact.column}, reference,"
-                f" date, place) VALUES (?, ?, ?, ?, ?)",
-                (source.id, fact.id, reference, new_date, new_place)).lastrowid
+                f" date, place, text) VALUES (?, ?, ?, ?, ?, ?)",
+                (source.id, fact.id, reference, new_date, new_place,
+                 text)).lastrowid
             result.added = True
 
         gives = {"date": new_date, "place": new_place}
@@ -988,33 +1004,54 @@ def uncite(conn, person_id, kind, source_id, reference=None, spouse_id=None):
         return source, fact.description, removed, believed
 
 
-def cite_parents(conn, child_id, roles, source_id, reference=None):
+def cite_parents(conn, child_id, roles, source_id, reference=None,
+                 text=None, clear=()):
     """Rest who a person's father, mother or both are on a source.
 
     roles holds "father", "mother" or both; with both, whichever of them are
-    recorded are cited. Without a reference, a parent already cited from the
-    source isn't cited again. Returns the source and (role, parent, False if
-    that citation was already recorded) for each parent.
+    recorded are cited. text is the exact wording of the entry, and "text" in
+    clear forgets it. Without a reference, a parent's one citation of the
+    source is the one meant, if there is one. Returns the source, the child
+    and (role, parent, whether the citation is new, the change to its
+    wording as (old, new) or None) for each parent.
     """
     with conn:
         source = _require_source(conn, source_id)
         child, parents = _recorded_parents(conn, child_id, roles)
         cited = []
         for role, parent in parents.items():
-            query = ("SELECT 1 FROM parent_citation WHERE source_id = ?"
-                     " AND child_id = ? AND role = ?")
-            params = [source.id, child.id, role]
+            rows = conn.execute(
+                "SELECT id, reference, text FROM parent_citation"
+                " WHERE source_id = ? AND child_id = ? AND role = ?"
+                " ORDER BY id", (source.id, child.id, role)).fetchall()
             if reference is not None:
-                query += " AND reference = ?"
-                params.append(reference)
-            if conn.execute(query, params).fetchone():
-                cited.append((role, parent, False))
+                rows = [row for row in rows if row[1] == reference]
+            if len(rows) > 1 and (text or clear):
+                references = ", ".join(row[1] or "none" for row in rows)
+                raise DatabaseError(
+                    f"Source {source.id} is cited {len(rows)} times for "
+                    f"{parent} as {role} of {child}; say which with --ref: "
+                    f"{references}.")
+            if rows:
+                citation_id, _, old_text = rows[0]
+                new_text = None if "text" in clear else (text or old_text)
+                change = None
+                if new_text != old_text:
+                    conn.execute(
+                        "UPDATE parent_citation SET text = ? WHERE id = ?",
+                        (new_text, citation_id))
+                    change = (old_text, new_text)
+                cited.append((role, parent, False, change))
                 continue
+            if clear:
+                raise DatabaseError(
+                    f"Source {source.id} isn't cited for {parent} as {role} "
+                    f"of {child}, so there is nothing to clear.")
             conn.execute(
                 "INSERT INTO parent_citation (source_id, child_id, role,"
-                " parent_id, reference) VALUES (?, ?, ?, ?, ?)",
-                (source.id, child.id, role, parent.id, reference))
-            cited.append((role, parent, True))
+                " parent_id, reference, text) VALUES (?, ?, ?, ?, ?, ?)",
+                (source.id, child.id, role, parent.id, reference, text))
+            cited.append((role, parent, True, None))
         return source, child, cited
 
 

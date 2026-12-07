@@ -188,6 +188,18 @@ same fact changes the date or place it gives, keeping the one you leave out;
 `--clear date` or `--clear place` forgets one. When a fact has the same source
 more than once, under different references, say which with `--ref`.
 
+Keep the exact wording of the entry with `--text`. It shows in quotation marks
+under the citation, on the person's page and on the source's:
+
+    kindred cite 14 birth --source 1 \
+        --text "William Hadley, head, 36, nail maker, born Sedgley"
+
+      Born          about 1842  Sedgley, Staffordshire
+          Source 1  about 1842  Sedgley, Staffordshire  1851 census of Sedgley, HO 107/2029 folio 112 page 14
+                    “William Hadley, head, 36, nail maker, born Sedgley”
+
+Giving `--text` again replaces the wording, and `--clear text` removes it.
+
 ### Choosing the source you believe
 
 Say which source you believe for a fact's date with `--believe date`, and for
@@ -246,10 +258,15 @@ The page shows each source under the parent it names:
           Source 2  All Saints baptism register, entry 312
 
 A source for a parent has no date or place of its own, so `--date`, `--place`
-and `--believe` don't go with these. `--ref` and `--remove` work as they do
-for facts. A citation names one particular father or mother: replacing or
-removing that parent with `kindred parents` removes its citations too, and
-Kindred says which went.
+and `--believe` don't go with these. `--ref`, `--text` and `--remove` work as
+they do for facts, so the entry's wording can sit under each parent it names:
+
+    kindred cite 24 parents --source 2 --ref "entry 312" \
+        --text "William son of William and Hannah Hadley, nailer"
+
+A citation names one particular father or mother: replacing or removing that
+parent with `kindred parents` removes its citations too, and Kindred says
+which went.
 
 ### Marriages and sources used for many people
 
