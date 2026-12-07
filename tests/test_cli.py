@@ -620,9 +620,27 @@ class FamilySheetTest(KindredTestCase):
                          "2\n\n"
                          "2  Mary Ann Round  b. abt 1843  m. 1863\n"
                          "9  Emma Bate                    married\n")
-        self.assertEqual(self.ok("family", "1", "--spouse", "2"), self.SHEET)
-        self.assertTrue(self.ok("family", "1", "--spouse", "9").startswith(
-            "Husband  William Hadley (1)"))
+        self.assertEqual(
+            self.ok("family", "1", "--spouse", "2"), self.SHEET.replace(
+                "  Born      about 1842  Sedgley              [1, 2]\n"
+                "  Baptised  6 Mar 1842  All Saints, Sedgley  [2]\n"
+                "  Died      9 Aug 1868  Bradford, Yorkshire\n"
+                "  Buried    not recorded\n"
+                "  Father    William Hadley (3)  1815\u20131880    [2]\n"
+                "  Mother    Hannah Bate (4)  b. 1818         [2]\n",
+                "  Born          about 1842  Sedgley               [1, 2]\n"
+                "  Baptised      6 Mar 1842  All Saints, Sedgley   [2]\n"
+                "  Died          9 Aug 1868  Bradford, Yorkshire\n"
+                "  Buried        not recorded\n"
+                "  Father        William Hadley (3)  1815\u20131880     [2]\n"
+                "  Mother        Hannah Bate (4)  b. 1818          [2]\n"
+                "  Also married  Emma Bate (9)  date not recorded\n"))
+        out = self.ok("family", "1", "--spouse", "9")
+        self.assertTrue(out.startswith("Husband  William Hadley (1)"))
+        self.assertIn("  Also married  Mary Ann Round (2)  1863         [3]\n",
+                      out)
+        # The marriage is recorded, though not when or where.
+        self.assertIn("\nMarried  date and place not recorded\n", out)
 
     def test_parents_who_did_not_marry(self):
         self.ok("add", "Mary Kelly")                                  # 11
@@ -630,7 +648,8 @@ class FamilySheetTest(KindredTestCase):
         out = self.ok("family", "7")
         self.assertTrue(out.startswith(
             "Father  George Price (10)\n"
-            "  Born      not recorded\n"))
+            "  Born          not recorded\n"))
+        self.assertIn("  Also married  Ann Hadley (5)  1880\n\n", out)
         self.assertIn("\nMother  Lucy Hadley (7)\n", out)
         self.assertIn("\nNo marriage recorded\n\nChildren\n"
                       "  1  Mary Kelly (11)\n", out)
@@ -639,11 +658,33 @@ class FamilySheetTest(KindredTestCase):
     def test_couple_without_children(self):
         out = self.ok("family", "5", "--spouse", "10")
         self.assertIn("\nMarried  1880\n\nNo children recorded\n", out)
-        self.assertNotIn("Sources", out)
+        self.assertIn("  Also married  John Kelly (8)  1885               "
+                      "[1]\n", out)
+        self.assertTrue(out.endswith(
+            "Sources\n  [1]  St Mary marriage register, entry 210\n"))
         out = self.ok("family", "5", "--spouse", "8")
         self.assertIn("\nMarried  1885  Dudley  [1]\n\nNo children "
                       "recorded\n", out)
         self.assertIn("  [1]  St Mary marriage register, entry 210\n", out)
+
+    def test_other_families_of_each_of_the_couple(self):
+        self.ok("marriage", "--husband", "1", "--wife", "9", "--date",
+                "10 May 1866")
+        self.ok("add", "Samuel Jones")                                # 11
+        self.ok("add", "Jane Jones", "--birth-date", "1870")          # 12
+        self.ok("add", "Sam Round", "--birth-date", "1872")           # 13
+        self.ok("parents", "12", "--father", "11", "--mother", "2")
+        self.ok("parents", "13", "--mother", "2")
+        out = self.ok("family", "1", "--spouse", "2")
+        self.assertIn("  Mother        Hannah Bate (4)  b. 1818         [2]\n"
+                      "  Also married  Emma Bate (9)  1866\n\n", out)
+        self.assertIn(
+            "  Mother        not recorded\n"
+            "  Other family  Samuel Jones (11)  no marriage recorded\n"
+            "  Other family  father not recorded\n\n", out)
+        # Their children aren't the couple's.
+        self.assertNotIn("Jane Jones", out)
+        self.assertNotIn("Sam Round", out)
 
     def test_no_family_or_the_wrong_one(self):
         self.assertIn("No husband, wife or other parent of a child is "

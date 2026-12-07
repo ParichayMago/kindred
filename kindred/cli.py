@@ -725,7 +725,8 @@ def _family_sheet(husband, wife, marriage, children):
     sources = _SourceNumbers()
     lines = []
     headings = ("Husband", "Wife") if marriage else ("Father", "Mother")
-    for heading, who in zip(headings, (husband, wife)):
+    for heading, who, other in zip(headings, (husband, wife),
+                                   (wife, husband)):
         lines.append(f"{heading}  {_named(who)}")
         rows = [_event_row(label, who.event(kind), sources)
                 for kind, label in _EVENT_LABELS.items()]
@@ -734,6 +735,9 @@ def _family_sheet(husband, wife, marriage, children):
             rows.append((role.capitalize(),
                          _named(parent) if parent else "not recorded",
                          sources.mark(who.parent_citations.get(role, ()))))
+        rows += [_other_family_row(family, sources)
+                 for family in _families(who)
+                 if not family.partner or family.partner.id != other.id]
         lines += _sheet_rows(rows, "  ")
         lines.append("")
 
@@ -768,12 +772,29 @@ def _family_sheet(husband, wife, marriage, children):
     return lines
 
 
+def _other_family_row(family, sources):
+    """A row for another of a person's marriages, or the other parent of
+    other children of theirs, so the sheet doesn't read as their only
+    family."""
+    if family.marriage:
+        date = family.marriage.date
+        return ("Also married", f"{family.partner}  "
+                f"{date.year_text if date else 'date not recorded'}",
+                sources.mark(family.marriage.citations))
+    if family.partner:
+        return ("Other family", f"{family.partner}  no marriage recorded", "")
+    return ("Other family", f"{family.partner_role} not recorded", "")
+
+
 def _event_row(label, fact, sources):
     """A row for an event or marriage: its label, date and place, and the
     numbers of its sources. The date and place are lined up with those of
     the rows around it by _sheet_rows."""
-    if fact is None or (fact.date is None and not fact.place):
+    if fact is None:
         return (label, "not recorded", "")
+    if fact.date is None and not fact.place:  # only a marriage can be
+        return (label, "date and place not recorded",
+                sources.mark(fact.citations))
     return (label, (str(fact.date or ""), fact.place or ""),
             sources.mark(fact.citations))
 

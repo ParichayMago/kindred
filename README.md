@@ -227,12 +227,13 @@ behind each line. Give either of the couple:
     kindred family 24
 
     Husband  William Hadley (24)  abt 1842–1868
-      Born      about 1842  Sedgley              [1, 2]
-      Baptised  6 Mar 1842  All Saints, Sedgley  [2]
-      Died      9 Aug 1868  Bradford, Yorkshire
-      Buried    not recorded
-      Father    William Hadley (35)  1815–1880   [2]
-      Mother    Hannah Bate (36)  b. 1818        [2]
+      Born          about 1842  Sedgley              [1, 2]
+      Baptised      6 Mar 1842  All Saints, Sedgley  [2]
+      Died          9 Aug 1868  Bradford, Yorkshire
+      Buried        not recorded
+      Father        William Hadley (35)  1815–1880   [2]
+      Mother        Hannah Bate (36)  b. 1818        [2]
+      Also married  Emma Bate (40)  1874
 
     Wife  Mary Ann Round (25)  b. abt 1843
       Born      about 1843  Coseley, Staffordshire  [3]
@@ -268,7 +269,10 @@ number has no source.
 
 The husband (or father) comes first and the wife (or mother) second. Anything
 not yet recorded about either of them is shown as "not recorded", as a
-reminder of what to look for. Each child, oldest first, has their birth (or
+reminder of what to look for. So that the sheet doesn't read as their only
+family, each of them also has a line for every other marriage, with the name
+and year, and for the other parent of any other children of theirs, marked
+"Other family". Each child, oldest first, has their birth (or
 baptism, when there's no birth) and death (or burial), and every marriage,
 by date. If the person you give has more than one husband, wife or partner,
 Kindred lists them; choose one with `--spouse`:
