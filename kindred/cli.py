@@ -4,10 +4,11 @@ import argparse
 import os
 import sys
 from dataclasses import dataclass, field
+import datetime
 from pathlib import Path
 
-from kindred import db
-from kindred.dates import DateError, EXAMPLES, parse_date
+from kindred import db, pdf
+from kindred.dates import DateError, EXAMPLES, MONTH_NAMES, parse_date
 from kindred.names import surname
 from kindred.search import fold, matches, query_words
 
@@ -88,10 +89,12 @@ def _parser():
                     "other isn't, the gap is marked. Choose the person by "
                     "number or name, as with show.",
         epilog="Examples: kindred ancestors 1; "
-               "kindred ancestors helen hadley")
+               "kindred ancestors helen hadley; "
+               "kindred ancestors 1 --pdf helen.pdf")
     ancestors.add_argument(
         "who", nargs="+", metavar="NUMBER or NAME",
         help="the person's number, or all or part of their name")
+    _add_pdf_option(ancestors)
     ancestors.set_defaults(run=_ancestors)
 
     descendants = commands.add_parser(
@@ -106,10 +109,12 @@ def _parser():
                     "set out the first time and pointed to the second. "
                     "Choose the person by number or name, as with show.",
         epilog="Examples: kindred descendants 35; "
-               "kindred descendants william hadley")
+               "kindred descendants william hadley; "
+               "kindred descendants 35 --pdf william.pdf")
     descendants.add_argument(
         "who", nargs="+", metavar="NUMBER or NAME",
         help="the person's number, or all or part of their name")
+    _add_pdf_option(descendants)
     descendants.set_defaults(run=_descendants)
 
     find = commands.add_parser(
@@ -288,6 +293,14 @@ def _parser():
     return parser
 
 
+def _add_pdf_option(parser):
+    parser.add_argument(
+        "--pdf", metavar="FILE",
+        help="save it as a PDF on A4 instead, with a title, the date it was "
+             "made and page numbers, ready to print; a PDF already there is "
+             "replaced, but no other file")
+
+
 def _add_source_parsers(commands, db_option):
     source = commands.add_parser(
         "source", parents=[db_option],
@@ -432,11 +445,38 @@ def _ancestors(args, out):
     finally:
         conn.close()
     if not person.parents:
-        print(f"No parents are recorded for {person}.", file=out)
+        _nothing_to_show(f"No parents are recorded for {person}", args, out)
         return
     lines, _ = _chart(person, set())
-    for line in lines:
-        print(line, file=out)
+    _show_chart(f"Ancestors of {person}", lines, args, out)
+
+
+def _nothing_to_show(reason, args, out):
+    if args.pdf is not None:
+        raise UsageError(f"{reason}, so there is nothing to save.")
+    print(f"{reason}.", file=out)
+
+
+def _show_chart(title, lines, args, out):
+    """Print the lines of a chart, or save them in a PDF with the title."""
+    if args.pdf is None:
+        for line in lines:
+            print(line, file=out)
+        return
+    path = Path(args.pdf).expanduser()
+    made = _today()
+    made = f"Made {made.day} {MONTH_NAMES[made.month - 1]} {made.year}"
+    try:
+        count = pdf.write(path, title, made, lines)
+    except (pdf.PdfError, OSError) as e:
+        raise UsageError(str(e)) from None
+    pages = "1 page" if count == 1 else f"{count} pages"
+    print(f"Saved the {title[0].lower()}{title[1:]} to {path} ({pages}).",
+          file=out)
+
+
+def _today():
+    return datetime.date.today()
 
 
 def _chart(person, shown):
@@ -483,10 +523,10 @@ def _descendants(args, out):
     finally:
         conn.close()
     if not person.children:
-        print(f"No children are recorded for {person}.", file=out)
+        _nothing_to_show(f"No children are recorded for {person}", args, out)
         return
-    for line in _descendant_lines(person, 1, "", {}):
-        print(line, file=out)
+    _show_chart(f"Descendants of {person}", _descendant_lines(
+        person, 1, "", {}), args, out)
 
 
 def _descendant_lines(person, generation, indent, set_out):

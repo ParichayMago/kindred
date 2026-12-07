@@ -184,6 +184,34 @@ their children are set out under whichever of them comes first, and the second
 time the reader is pointed back to them. `descendants` takes a name as well as
 a number.
 
+## Printing charts
+
+Save either chart as a PDF on A4, ready to print, with `--pdf` and the file
+name you want:
+
+    kindred ancestors 1 --pdf ~/Research/helen-ancestors.pdf
+    kindred descendants 35 --pdf ~/Research/william-descendants.pdf
+
+The first page is headed with whose chart it is, such as "Ancestors of Helen
+Margaret Hadley (1)", and the date it was made. Each page has that title and
+"Page 2 of 5" at the foot. A long chart runs on over as many pages as it
+needs.
+
+Nothing is cut off at the right-hand edge. When the widest line won't fit
+across the page, the text is made smaller to fit, down to 7 points. A line
+that still won't fit carries on beneath, indented, with the chart's lines
+continuing past it. (A very deep chart is made smaller still, so that
+every line has room for its text.)
+
+The PDF uses Courier, which every PDF reader has, so it needs nothing
+installed. Courier has the accented letters of western European languages,
+such as é and ó. Letters it lacks lose their accent or stroke, so Ŵ is
+printed as W and Ł as L, and anything else, such as Chinese characters, is
+printed as ?.
+
+Kindred replaces a PDF already at that name, but refuses to overwrite any
+other kind of file, so a mistyped name can't wipe out your database.
+
 ## Finding people
 
 Find people by any part of their name. Capitals, accents and apostrophes don't
