@@ -169,6 +169,37 @@ def _parser():
                           help="remove the marriage itself")
     marriage.set_defaults(run=_marriage)
 
+    _add_source_parsers(commands, db_option)
+
+    cite = commands.add_parser(
+        "cite", parents=[db_option],
+        help="say which source a birth, baptism, marriage, death or burial "
+             "rests on",
+        description="Rest one of a person's facts on a source, with the "
+                    "exact reference within it. A fact can rest on several "
+                    "sources, and one source on many facts. The fact has to "
+                    "be recorded first.",
+        epilog="Examples: kindred cite 14 birth --source 1 --ref \"HO "
+               "107/2029 folio 112 page 14\"; kindred cite 24 marriage "
+               "--spouse 25 --source 3 --ref \"entry 41\"; kindred cite 14 "
+               "birth --source 1 --remove")
+    cite.add_argument("id", type=int, help="the person's number")
+    cite.add_argument("fact", choices=db.FACT_KINDS, metavar="FACT",
+                      help="birth, baptism, marriage, death or burial")
+    cite.add_argument("--source", type=int, metavar="NUMBER", required=True,
+                      help="the source's number (see kindred source list)")
+    cite.add_argument("--ref", metavar="TEXT",
+                      help="where in the source, e.g. a piece, folio and "
+                           "page, or an entry number")
+    cite.add_argument("--spouse", type=int, metavar="NUMBER",
+                      help="for a marriage, the spouse's number; needed when "
+                           "the person has more than one marriage")
+    cite.add_argument("--remove", action="store_true",
+                      help="take the source off the fact: only the citation "
+                           "with the --ref given, or every citation of the "
+                           "source for the fact")
+    cite.set_defaults(run=_cite)
+
     people = commands.add_parser(
         "list", parents=[db_option], help="list everyone, with their numbers",
         description="List everyone in the database, with their numbers and "
@@ -177,6 +208,54 @@ def _parser():
     people.set_defaults(run=_list)
 
     return parser
+
+
+def _add_source_parsers(commands, db_option):
+    source = commands.add_parser(
+        "source", parents=[db_option],
+        help="add, list, show, correct or remove sources",
+        description="Keep the sources facts are taken from, such as a census "
+                    "or a parish register. Each has a number, used to cite "
+                    "it with kindred cite.")
+    actions = source.add_subparsers(
+        title="actions", metavar="ACTION", required=True)
+
+    add = actions.add_parser(
+        "add", parents=[db_option], help="add a source",
+        description="Add a source, by its title.",
+        epilog="Example: kindred source add \"1851 census of Sedgley\"")
+    add.add_argument("title", help="the source's title")
+    add.set_defaults(run=_source_add)
+
+    listing = actions.add_parser(
+        "list", parents=[db_option], help="list sources, with their numbers",
+        description="List every source by title, with its number and how "
+                    "many facts are cited from it.")
+    listing.set_defaults(run=_source_list)
+
+    show = actions.add_parser(
+        "show", parents=[db_option],
+        help="show a source and the facts that rest on it",
+        description="Show a source, with every fact cited from it.")
+    show.add_argument("id", type=int, help="the source's number")
+    show.set_defaults(run=_source_show)
+
+    edit = actions.add_parser(
+        "edit", parents=[db_option], help="correct a source's title",
+        description="Correct a source's title. Its citations stay.")
+    edit.add_argument("id", type=int, help="the source's number")
+    edit.add_argument("--title", required=True, help="the corrected title")
+    edit.set_defaults(run=_source_edit)
+
+    remove = actions.add_parser(
+        "remove", parents=[db_option], help="remove a source",
+        description="Remove a source and every citation of it; the facts "
+                    "themselves stay. The source is shown and you are asked "
+                    "to confirm first. Its number is not reused.")
+    remove.add_argument("id", type=int, help="the source's number")
+    remove.add_argument("--yes", action="store_true",
+                        help="don't ask to confirm")
+    remove.set_defaults(run=_source_remove)
 
 
 def _db_path(args):
@@ -374,19 +453,24 @@ def _remove(args, out):
         if person.parents or person.children or person.marriages:
             print("The people above stay; only their links to "
                   f"{person.name} are removed.", file=out)
-        if not args.yes:
-            out.write(f"Remove {person}? [y/N] ")
-            out.flush()
-            answer = args.input.readline()
-            if not answer.endswith("\n"):
-                print(file=out)
-            if answer.strip().lower() not in ("y", "yes"):
-                print("Nothing removed.", file=out)
-                return
+        if not args.yes and not _confirm(f"Remove {person}?", args, out):
+            return
         db.remove_person(conn, person.id)
     finally:
         conn.close()
     print(f"Removed {person}.", file=out)
+
+
+def _confirm(question, args, out):
+    out.write(f"{question} [y/N] ")
+    out.flush()
+    answer = args.input.readline()
+    if not answer.endswith("\n"):
+        print(file=out)
+    if answer.strip().lower() in ("y", "yes"):
+        return True
+    print("Nothing removed.", file=out)
+    return False
 
 
 def _parents(args, out):
@@ -430,10 +514,15 @@ def _marriage(args, out):
     place = _place_option(args.place)
     conn = db.open_existing(_db_path(args))
     if args.remove:
-        husband, wife = db.remove_marriage(conn, args.husband, args.wife)
+        husband, wife, citations = db.remove_marriage(
+            conn, args.husband, args.wife)
         husband = db.get_person(conn, husband.id)
         conn.close()
-        print(f"Removed the marriage of {husband} and {wife}.\n", file=out)
+        print(f"Removed the marriage of {husband} and {wife}.", file=out)
+        for citation in citations:
+            print(_change(f"citation of source {citation.source_id} for the "
+                          f"marriage", citation, None), file=out)
+        print(file=out)
         _print_page(husband, out)
         return
 
@@ -461,6 +550,131 @@ def _change(what, old, new):
     if new is None:
         return f"Removed the {what}: {old}."
     return f"Changed the {what} from {old} to {new}."
+
+
+def _source_add(args, out):
+    title = _title(args.title)
+    conn = db.open_existing(_db_path(args))
+    try:
+        source_id = db.add_source(conn, title)
+        source = db.get_source(conn, source_id)
+    finally:
+        conn.close()
+    print(f"Added source {source_id}.\n", file=out)
+    _print_source(source, out)
+
+
+def _title(text):
+    title = " ".join(text.split())
+    if not title:
+        raise UsageError("The title is empty.")
+    return title
+
+
+def _source_list(args, out):
+    conn = db.open_existing(_db_path(args))
+    sources = db.list_sources(conn)
+    conn.close()
+    if not sources:
+        print("No sources have been added yet.", file=out)
+        return
+    sources.sort(key=lambda row: (fold(row[0].title), row[0].id))
+    rows = [(str(source.id), source.title, str(count))
+            for source, count in sources]
+    _print_table([("", "Title", "Cited")] + rows, out,
+                 right_aligned={0, 2}, indent="")
+
+
+def _source_show(args, out):
+    conn = db.open_existing(_db_path(args))
+    source = db.get_source(conn, args.id)
+    conn.close()
+    if source is None:
+        raise UsageError(f"There is no source {args.id}.")
+    _print_source(source, out)
+
+
+def _source_edit(args, out):
+    title = _title(args.title)
+    conn = db.open_existing(_db_path(args))
+    try:
+        old = db.update_source(conn, args.id, title)
+        source = db.get_source(conn, args.id)
+    finally:
+        conn.close()
+    if old is None:
+        print(f"Nothing changed: source {source.id} was already called "
+              f"that.", file=out)
+    else:
+        print(_change("title", old, title), file=out)
+    print(file=out)
+    _print_source(source, out)
+
+
+def _source_remove(args, out):
+    conn = db.open_existing(_db_path(args))
+    try:
+        source = db.get_source(conn, args.id)
+        if source is None:
+            raise UsageError(f"There is no source {args.id}.")
+        _print_source(source, out)
+        print(file=out)
+        if source.citations:
+            print("The facts above stay; only their citations of this "
+                  "source are removed.", file=out)
+        question = f"Remove source {source.id}?"
+        if not args.yes and not _confirm(question, args, out):
+            return
+        db.remove_source(conn, source.id)
+    finally:
+        conn.close()
+    print(f"Removed {source}.", file=out)
+
+
+def _print_source(source, out):
+    print(source.title, file=out)
+    print(f"Source {source.id}", file=out)
+    print(file=out)
+    if not source.citations:
+        print("  Not cited for anything yet.", file=out)
+        return
+    labels = dict(_EVENT_LABELS, marriage="Married")
+    found = sorted(source.citations, key=lambda row: (
+        _family_order(row[0]), _KIND_ORDER.index(row[1]), row[2] or ""))
+    _print_table([(str(person.id), person.name, labels[kind], reference or "")
+                  for person, kind, reference in found],
+                 out, right_aligned={0})
+
+
+def _cite(args, out):
+    if args.spouse is not None and args.fact != "marriage":
+        raise UsageError("--spouse only goes with a marriage.")
+    reference = None
+    if args.ref is not None:
+        reference = " ".join(args.ref.split())
+        if not reference:
+            raise UsageError("The reference is empty. Leave out --ref if the "
+                             "source has none.")
+    conn = db.open_existing(_db_path(args))
+    try:
+        if args.remove:
+            source, fact, removed = db.uncite(
+                conn, args.id, args.fact, args.source, reference, args.spouse)
+            citations = "citation" if removed == 1 else f"{removed} citations"
+            message = f"Removed the {citations} of {source} for {fact}."
+        else:
+            source, fact, added = db.cite(
+                conn, args.id, args.fact, args.source, reference, args.spouse)
+            if added:
+                message = f"Cited {source} for {fact}."
+            else:
+                message = (f"Nothing changed: {source} was already cited for "
+                           f"{fact} like this.")
+        person = db.get_person(conn, args.id)
+    finally:
+        conn.close()
+    print(message + "\n", file=out)
+    _print_page(person, out)
 
 
 def _list(args, out):
@@ -512,14 +726,14 @@ def _print_page(person, out):
     print(f"Person {person.id}", file=out)
     print(file=out)
 
-    rows = []
-    for kind, label in _EVENT_LABELS.items():
-        event = person.event(kind)
-        if event:
-            rows.append((label, str(event.date) if event.date else "",
-                         event.place or ""))
+    events = [(label, person.event(kind))
+              for kind, label in _EVENT_LABELS.items() if person.event(kind)]
+    rows = [(label, str(event.date) if event.date else "", event.place or "")
+            for label, event in events]
     if rows:
-        _print_table(rows, out)
+        for line, (_, event) in zip(_table_lines(rows), events):
+            print(line, file=out)
+            _print_citations(event.citations, out)
     else:
         print("  No birth, baptism, death or burial recorded.", file=out)
 
@@ -584,6 +798,7 @@ def _print_families(person, out):
                        family.marriage.place or ""]
             print(("  Married  " + "  ".join(d for d in details if d))
                   .rstrip(), file=out)
+            _print_citations(family.marriage.citations, out)
         elif family.partner:
             print("  No marriage recorded", file=out)
 
@@ -605,9 +820,23 @@ def _lifespan(person):
     return ""
 
 
+def _print_citations(citations, out):
+    """The sources a fact rests on, beneath it."""
+    if citations:
+        _print_table([(f"Source {c.source_id}", str(c)) for c in citations],
+                     out, indent="    ")
+
+
 def _print_table(rows, out, right_aligned=(), indent="  "):
+    for line in _table_lines(rows, right_aligned, indent):
+        print(line, file=out)
+
+
+def _table_lines(rows, right_aligned=(), indent="  "):
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    lines = []
     for row in rows:
         cells = [cell.rjust(width) if i in right_aligned else cell.ljust(width)
                  for i, (cell, width) in enumerate(zip(row, widths))]
-        print((indent + "  ".join(cells)).rstrip(), file=out)
+        lines.append((indent + "  ".join(cells)).rstrip())
+    return lines

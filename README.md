@@ -147,6 +147,53 @@ listed so you can choose by number:
 
     kindred show harold hadley
 
+## Sources
+
+Keep a list of the sources you take facts from, then say which source each
+fact rests on. Add a source by its title; `source add` prints its number:
+
+    kindred source add "1851 census of Sedgley"
+    kindred source add "All Saints baptism register"
+
+Cite a source for a person's birth, baptism, marriage, death or burial, with
+the exact reference within it. The fact has to be recorded first:
+
+    kindred cite 14 birth --source 1 --ref "HO 107/2029 folio 112 page 14"
+    kindred cite 14 baptism --source 2 --ref "entry 312"
+
+A fact can rest on more than one source. The person's page shows each source
+under the fact it supports:
+
+    William Hadley
+    Person 14
+
+      Born      about 1842  Sedgley
+        Source 1  1851 census of Sedgley, HO 107/2029 folio 112 page 14
+        Source 2  All Saints baptism register, entry 312
+      Baptised  6 Mar 1842  All Saints, Sedgley
+        Source 2  All Saints baptism register, entry 312
+
+A marriage is cited from either spouse, and its sources show on both their
+pages, under the `Married` line. When someone has more than one marriage, say
+which with `--spouse`:
+
+    kindred cite 24 marriage --spouse 25 --source 3 --ref "entry 41"
+
+Leave out `--ref` for a source with no reference, such as a family Bible.
+
+One source can be cited for any number of people. `kindred source list` shows
+every source with its number and how many facts it's cited for, and
+`kindred source show 1` shows every fact that rests on it:
+
+    1851 census of Sedgley
+    Source 1
+
+      14  William Hadley  Born  HO 107/2029 folio 112 page 14
+      25  Mary Ann Round  Born  HO 107/2029 folio 112 page 14
+
+Kindred refuses a second source with the same title, matched the same way as
+`find`, so that each source is kept once and cited by its number.
+
 ## Corrections
 
 Each of these says what it changed and shows the page afterwards.
@@ -159,6 +206,23 @@ as needed):
     kindred edit 9 --name "Edith Annie Parkes" --birth-date "3 Mar 1871"
     kindred edit 9 --clear death-date --clear death-place
 
+Correcting a fact's date or place keeps its sources. Clearing both the date and
+the place removes the fact, along with its citations, and says which went.
+Removing a marriage removes its citations in the same way.
+
+Take a source off a fact. With `--ref`, only that citation is removed;
+without it, every citation of that source for the fact:
+
+    kindred cite 14 birth --source 1 --ref "HO 107/2029 folio 112 page 41" --remove
+
+Correct a source's title, or remove a source. Kindred shows the facts that
+rest on it and asks before removing it; the facts stay, and only their
+citations of that source go. Like a person's number, a removed source's number
+is never given to another source:
+
+    kindred source edit 1 --title "1851 census, Sedgley"
+    kindred source remove 4
+
 Take off a parent who shouldn't be there:
 
     kindred parents 9 --remove-father
@@ -170,8 +234,8 @@ Remove a marriage, or clear its date or place:
 
 Remove a person, such as someone added twice. Kindred shows their page and asks
 before removing anything; `--yes` skips the question. Their birth, death and
-links to parents, children and spouses go with them, but the people they were
-linked to stay. A removed person's number is never given to anyone else, so a
+links to parents, children and spouses go with them, along with the citations
+of those facts, but the people they were linked to and the sources stay. A removed person's number is never given to anyone else, so a
 number in your notes can't come to mean someone new:
 
     kindred remove 67

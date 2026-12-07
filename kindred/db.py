@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kindred.dates import Date, parse_date
+from kindred.search import fold
 
 _SCHEMA_V1 = """
 CREATE TABLE person (
@@ -58,11 +59,33 @@ _UPGRADES = [
     CREATE TABLE next_person_number (number INTEGER NOT NULL);
     INSERT INTO next_person_number SELECT coalesce(max(id), 0) + 1 FROM person;
     """,
+    # AUTOINCREMENT, so a removed source's number is never given out again.
+    # A citation rests one fact, an event or a marriage, on a source.
+    """
+    CREATE TABLE source (
+        id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL
+    );
+
+    CREATE TABLE citation (
+        id          INTEGER PRIMARY KEY,
+        source_id   INTEGER NOT NULL REFERENCES source(id) ON DELETE CASCADE,
+        event_id    INTEGER REFERENCES event(id) ON DELETE CASCADE,
+        marriage_id INTEGER REFERENCES marriage(id) ON DELETE CASCADE,
+        reference   TEXT,
+        CHECK ((event_id IS NULL) != (marriage_id IS NULL))
+    );
+
+    CREATE INDEX citation_source ON citation(source_id);
+    CREATE INDEX citation_event ON citation(event_id);
+    CREATE INDEX citation_marriage ON citation(marriage_id);
+    """,
 ]
 
 SCHEMA_VERSION = 1 + len(_UPGRADES)
 
 EVENT_KINDS = ("birth", "baptism", "death", "burial")
+FACT_KINDS = EVENT_KINDS + ("marriage",)
 ROLES = ("father", "mother")
 SPOUSE_ROLES = ("husband", "wife")
 
@@ -75,10 +98,24 @@ class DatabaseError(Exception):
 
 
 @dataclass
+class Citation:
+    source_id: int
+    title: str
+    reference: str | None = None
+
+    def __str__(self):
+        if self.reference:
+            return f"{self.title}, {self.reference}"
+        return self.title
+
+
+@dataclass
 class Event:
     kind: str
     date: Date | None = None
     place: str | None = None
+    id: int | None = None
+    citations: list[Citation] = field(default_factory=list)
 
 
 @dataclass
@@ -87,6 +124,19 @@ class Marriage:
     spouse_role: str  # "husband" or "wife"
     date: Date | None = None
     place: str | None = None
+    citations: list[Citation] = field(default_factory=list)
+
+
+@dataclass
+class Source:
+    id: int
+    title: str
+    # (person, fact kind, reference) for each fact resting on the source;
+    # a marriage appears once for each spouse.
+    citations: list = field(default_factory=list)
+
+    def __str__(self):
+        return f"source {self.id} ({self.title})"
 
 
 @dataclass
@@ -228,6 +278,11 @@ def update_person(conn, person_id, name=None, dates=None, places=None,
                     " place) VALUES (?, ?, ?, ?, ?)",
                     (person.id, kind, new_date, new_sort, new_place))
             elif new_date is None and new_place is None:
+                for citation in _citations(conn, "event_id", [event_id])[
+                        event_id]:
+                    changes.append(
+                        (f"citation of source {citation.source_id} for the "
+                         f"{kind}", str(citation), None))
                 conn.execute("DELETE FROM event WHERE id = ?", (event_id,))
             else:
                 conn.execute(
@@ -250,7 +305,7 @@ def remove_person(conn, person_id):
 def get_person(conn, person_id):
     """A person with their events, parents, marriages and children.
 
-    Each child comes with both of their recorded parents, so the children can
+    The person's events and marriages come with their citations. Each child comes with both of their recorded parents, so the children can
     be told apart by their other parent. Children and marriages are in no set
     order.
     """
@@ -266,13 +321,13 @@ def get_person(conn, person_id):
         f"SELECT child_id, role, parent_id FROM parent"
         f" WHERE child_id IN ({marks})", child_ids).fetchall()
     marriages = conn.execute(
-        "SELECT husband_id, wife_id, date, place FROM marriage"
+        "SELECT id, husband_id, wife_id, date, place FROM marriage"
         " WHERE husband_id = ? OR wife_id = ?",
         (person_id, person_id)).fetchall()
 
     wanted = set(parent_ids.values()) | set(child_ids)
     wanted |= {row[2] for row in childrens_parents}
-    wanted |= {row[0] for row in marriages} | {row[1] for row in marriages}
+    wanted |= {row[1] for row in marriages} | {row[2] for row in marriages}
     wanted.discard(person_id)
     people = _load(conn, list(wanted))
     people[person_id] = person
@@ -282,14 +337,38 @@ def get_person(conn, person_id):
     person.children = [people[i] for i in child_ids]
     for child_id, role, parent_id in childrens_parents:
         people[child_id].parents[role] = people[parent_id]
-    for husband_id, wife_id, date, place in marriages:
+
+    event_citations = _citations(
+        conn, "event_id", [event.id for event in person.events])
+    for event in person.events:
+        event.citations = event_citations[event.id]
+    marriage_citations = _citations(
+        conn, "marriage_id", [row[0] for row in marriages])
+    for marriage_id, husband_id, wife_id, date, place in marriages:
         if husband_id == person_id:
             spouse, role = people[wife_id], "wife"
         else:
             spouse, role = people[husband_id], "husband"
         person.marriages.append(
-            Marriage(spouse, role, parse_date(date) if date else None, place))
+            Marriage(spouse, role, parse_date(date) if date else None, place,
+                     marriage_citations[marriage_id]))
     return person
+
+
+def _citations(conn, column, ids):
+    """{event or marriage id: its citations, in the order they were made}."""
+    found = {i: [] for i in ids}
+    if not ids:
+        return found
+    marks = ", ".join("?" * len(ids))
+    for owner, source_id, title, reference in conn.execute(
+            f"SELECT citation.{column}, source.id, source.title,"
+            f" citation.reference FROM citation"
+            f" JOIN source ON source.id = citation.source_id"
+            f" WHERE citation.{column} IN ({marks}) ORDER BY citation.id",
+            ids):
+        found[owner].append(Citation(source_id, title, reference))
+    return found
 
 
 def list_people(conn):
@@ -432,16 +511,22 @@ def set_marriage(conn, husband_id, wife_id, date=None, place=None, clear=()):
 
 
 def remove_marriage(conn, husband_id, wife_id):
+    """Remove a marriage and its citations.
+
+    Returns the husband, the wife and the citations removed.
+    """
     with conn:
         husband = _require(conn, husband_id)
         wife = _require(conn, wife_id)
-        removed = conn.execute(
-            "DELETE FROM marriage WHERE husband_id = ? AND wife_id = ?",
-            (husband.id, wife.id)).rowcount
-        if not removed:
+        row = conn.execute(
+            "SELECT id FROM marriage WHERE husband_id = ? AND wife_id = ?",
+            (husband.id, wife.id)).fetchone()
+        if row is None:
             raise DatabaseError(
                 f"No marriage of {husband} and {wife} is recorded.")
-        return husband, wife
+        citations = _citations(conn, "marriage_id", [row[0]])[row[0]]
+        conn.execute("DELETE FROM marriage WHERE id = ?", (row[0],))
+        return husband, wife, citations
 
 
 def _check_consistent(conn, person, role):
@@ -487,8 +572,168 @@ def _load(conn, ids):
 
 
 def _add_events(conn, people, where="", params=()):
-    for person_id, kind, date, place in conn.execute(
-            f"SELECT person_id, kind, date, place FROM event {where}"
+    for event_id, person_id, kind, date, place in conn.execute(
+            f"SELECT id, person_id, kind, date, place FROM event {where}"
             f" ORDER BY date_sort IS NULL, date_sort, id", params):
         people[person_id].events.append(
-            Event(kind, parse_date(date) if date else None, place))
+            Event(kind, parse_date(date) if date else None, place, event_id))
+
+
+def add_source(conn, title):
+    with conn:
+        _check_title_free(conn, title)
+        return conn.execute(
+            "INSERT INTO source (title) VALUES (?)", (title,)).lastrowid
+
+
+def update_source(conn, source_id, title):
+    """Correct a source's title. Returns the old title, or None if it was
+    already called that."""
+    with conn:
+        source = _require_source(conn, source_id)
+        if title == source.title:
+            return None
+        _check_title_free(conn, title, but=source.id)
+        conn.execute("UPDATE source SET title = ? WHERE id = ?",
+                     (title, source.id))
+        return source.title
+
+
+def remove_source(conn, source_id):
+    """Remove a source and every citation of it. The facts stay."""
+    with conn:
+        source = _require_source(conn, source_id)
+        conn.execute("DELETE FROM source WHERE id = ?", (source.id,))
+        return source
+
+
+def get_source(conn, source_id):
+    """A source with the facts that rest on it, or None."""
+    row = conn.execute("SELECT id, title FROM source WHERE id = ?",
+                       (source_id,)).fetchone()
+    if row is None:
+        return None
+    source = Source(*row)
+    found = conn.execute(
+        "SELECT event.person_id, event.kind, citation.reference"
+        " FROM citation JOIN event ON event.id = citation.event_id"
+        " WHERE citation.source_id = ?"
+        " UNION ALL"
+        " SELECT spouse.id, 'marriage', citation.reference"
+        " FROM citation JOIN marriage ON marriage.id = citation.marriage_id"
+        " JOIN person AS spouse"
+        "   ON spouse.id IN (marriage.husband_id, marriage.wife_id)"
+        " WHERE citation.source_id = ?",
+        (source.id, source.id)).fetchall()
+    people = _load(conn, list({row[0] for row in found}))
+    source.citations = [(people[person_id], kind, reference)
+                        for person_id, kind, reference in found]
+    return source
+
+
+def list_sources(conn):
+    """Every source, as (source, number of citations), in the order added."""
+    return [(Source(source_id, title), count)
+            for source_id, title, count in conn.execute(
+                "SELECT source.id, source.title, count(citation.id)"
+                " FROM source LEFT JOIN citation"
+                "   ON citation.source_id = source.id"
+                " GROUP BY source.id ORDER BY source.id")]
+
+
+def cite(conn, person_id, kind, source_id, reference=None, spouse_id=None):
+    """Rest one of a person's facts on a source.
+
+    kind is one of FACT_KINDS; for a marriage, spouse_id says which one when
+    the person has more than one. Returns (source, the fact described, False
+    if that citation was already recorded).
+    """
+    with conn:
+        source = _require_source(conn, source_id)
+        column, fact_id, fact = _fact(conn, person_id, kind, spouse_id)
+        if conn.execute(
+                f"SELECT 1 FROM citation WHERE source_id = ? AND {column} = ?"
+                f" AND reference IS ?",
+                (source.id, fact_id, reference)).fetchone():
+            return source, fact, False
+        conn.execute(
+            f"INSERT INTO citation (source_id, {column}, reference)"
+            f" VALUES (?, ?, ?)", (source.id, fact_id, reference))
+        return source, fact, True
+
+
+def uncite(conn, person_id, kind, source_id, reference=None, spouse_id=None):
+    """Take a source off one of a person's facts: only the citation with the
+    reference given, or with no reference given, every citation of that
+    source for the fact. Returns (source, the fact described, the number of
+    citations removed)."""
+    with conn:
+        source = _require_source(conn, source_id)
+        column, fact_id, fact = _fact(conn, person_id, kind, spouse_id)
+        query = f"DELETE FROM citation WHERE source_id = ? AND {column} = ?"
+        params = [source.id, fact_id]
+        if reference is not None:
+            query += " AND reference = ?"
+            params.append(reference)
+        removed = conn.execute(query, params).rowcount
+        if not removed:
+            with_reference = (f" with the reference {reference}"
+                              if reference is not None else "")
+            raise DatabaseError(
+                f"Source {source.id} isn't cited{with_reference} for {fact}.")
+        return source, fact, removed
+
+
+def _fact(conn, person_id, kind, spouse_id):
+    """("event_id" or "marriage_id", its id, a description) for a fact."""
+    person = _require(conn, person_id)
+    if kind != "marriage":
+        row = conn.execute(
+            "SELECT id FROM event WHERE person_id = ? AND kind = ?"
+            " ORDER BY id LIMIT 1", (person.id, kind)).fetchone()
+        if row is None:
+            raise DatabaseError(
+                f"No {kind} is recorded for {person}. Record its date or "
+                f"place first, e.g. kindred edit {person.id} --{kind}-date "
+                f"DATE.")
+        return "event_id", row[0], f"the {kind} of {person}"
+
+    rows = conn.execute(
+        "SELECT id, husband_id, wife_id FROM marriage"
+        " WHERE husband_id = ? OR wife_id = ? ORDER BY id",
+        (person.id, person.id)).fetchall()
+    if spouse_id is not None:
+        spouse = _require(conn, spouse_id)
+        rows = [row for row in rows if spouse.id in row[1:]]
+        if not rows:
+            raise DatabaseError(
+                f"No marriage of {person} and {spouse} is recorded.")
+    elif not rows:
+        raise DatabaseError(f"No marriage is recorded for {person}.")
+    elif len(rows) > 1:
+        spouses = ", ".join(
+            str(_require(conn, wife if husband == person.id else husband))
+            for _, husband, wife in rows)
+        raise DatabaseError(
+            f"{person} has {len(rows)} marriages recorded; say which with "
+            f"--spouse NUMBER: {spouses}.")
+    marriage_id, husband_id, wife_id = rows[0]
+    return ("marriage_id", marriage_id,
+            f"the marriage of {_require(conn, husband_id)} and "
+            f"{_require(conn, wife_id)}")
+
+
+def _check_title_free(conn, title, but=None):
+    for source_id, existing in conn.execute("SELECT id, title FROM source"):
+        if source_id != but and fold(existing) == fold(title):
+            raise DatabaseError(
+                f"Source {source_id} is already called \"{existing}\"; "
+                f"cite it by its number.")
+
+
+def _require_source(conn, source_id):
+    row = conn.execute("SELECT id, title FROM source WHERE id = ?",
+                       (source_id,)).fetchone()
+    if row is None:
+        raise DatabaseError(f"There is no source {source_id}.")
+    return Source(*row)
