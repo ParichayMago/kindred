@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kindred"
+version = "0.1.0"
+description = "A research database for family history."
+requires-python = ">=3.10"
+
+[project.scripts]
+kindred = "kindred.cli:main"
+
+[tool.setuptools]
+packages = ["kindred"]
