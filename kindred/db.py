@@ -80,6 +80,18 @@ _UPGRADES = [
     CREATE INDEX citation_event ON citation(event_id);
     CREATE INDEX citation_marriage ON citation(marriage_id);
     """,
+    # What each source gives for the fact, and whether it's the one believed:
+    # the fact then has the date and place it gives. At most one per fact.
+    """
+    ALTER TABLE citation ADD COLUMN date TEXT;
+    ALTER TABLE citation ADD COLUMN place TEXT;
+    ALTER TABLE citation ADD COLUMN believed INTEGER NOT NULL DEFAULT 0;
+
+    CREATE UNIQUE INDEX citation_believed_event ON citation(event_id)
+        WHERE believed AND event_id IS NOT NULL;
+    CREATE UNIQUE INDEX citation_believed_marriage ON citation(marriage_id)
+        WHERE believed AND marriage_id IS NOT NULL;
+    """,
 ]
 
 SCHEMA_VERSION = 1 + len(_UPGRADES)
@@ -102,6 +114,9 @@ class Citation:
     source_id: int
     title: str
     reference: str | None = None
+    date: Date | None = None  # what the source gives for the fact
+    place: str | None = None
+    believed: bool = False
 
     def __str__(self):
         if self.reference:
@@ -131,7 +146,7 @@ class Marriage:
 class Source:
     id: int
     title: str
-    # (person, fact kind, reference) for each fact resting on the source;
+    # (person, fact kind, citation) for each fact resting on the source;
     # a marriage appears once for each spouse.
     citations: list = field(default_factory=list)
 
@@ -238,7 +253,8 @@ def update_person(conn, person_id, name=None, dates=None, places=None,
     value;
     clear holds (kind, "date") or (kind, "place") pairs to remove. Anything
     not mentioned is kept. Returns a list of (what, old, new) for each change,
-    with None for a value that wasn't, or is no longer, recorded.
+    with None for a value that wasn't, or is no longer, recorded, and a
+    sentence for each fact that stops following the source believed for it.
     """
     dates, places = dates or {}, places or {}
     with conn:
@@ -288,6 +304,8 @@ def update_person(conn, person_id, name=None, dates=None, places=None,
                 conn.execute(
                     "UPDATE event SET date = ?, date_sort = ?, place = ?"
                     " WHERE id = ?", (new_date, new_sort, new_place, event_id))
+                changes += _drop_disagreeing_belief(
+                    conn, "event", event_id, kind)
         return changes
 
 
@@ -361,14 +379,20 @@ def _citations(conn, column, ids):
     if not ids:
         return found
     marks = ", ".join("?" * len(ids))
-    for owner, source_id, title, reference in conn.execute(
+    for owner, *citation in conn.execute(
             f"SELECT citation.{column}, source.id, source.title,"
-            f" citation.reference FROM citation"
+            f" citation.reference, citation.date, citation.place,"
+            f" citation.believed FROM citation"
             f" JOIN source ON source.id = citation.source_id"
             f" WHERE citation.{column} IN ({marks}) ORDER BY citation.id",
             ids):
-        found[owner].append(Citation(source_id, title, reference))
+        found[owner].append(_citation(*citation))
     return found
+
+
+def _citation(source_id, title, reference, date, place, believed):
+    return Citation(source_id, title, reference,
+                    parse_date(date) if date else None, place, bool(believed))
 
 
 def list_people(conn):
@@ -462,8 +486,9 @@ def set_marriage(conn, husband_id, wife_id, date=None, place=None, clear=()):
 
     Returns None for a new marriage, otherwise a list of (what, old, new) for
     each detail that changed, with None for a value that wasn't, or is no
-    longer, recorded. A date or place given as None is kept as it is, unless
-    "date" or "place" is in clear.
+    longer, recorded, and a sentence if the marriage stops following the
+    source believed for it. A date or place given as None is kept as it is,
+    unless "date" or "place" is in clear.
     """
     with conn:
         husband = _require(conn, husband_id)
@@ -504,6 +529,11 @@ def set_marriage(conn, husband_id, wife_id, date=None, place=None, clear=()):
                 " WHERE husband_id = ? AND wife_id = ?",
                 (new_date, parse_date(new_date).sort_key if new_date else None,
                  new_place, husband.id, wife.id))
+            marriage_id = conn.execute(
+                "SELECT id FROM marriage WHERE husband_id = ? AND wife_id = ?",
+                (husband.id, wife.id)).fetchone()[0]
+            changes += _drop_disagreeing_belief(
+                conn, "marriage", marriage_id, "marriage")
 
         _check_consistent(conn, husband, "husband")
         _check_consistent(conn, wife, "wife")
@@ -614,20 +644,23 @@ def get_source(conn, source_id):
     if row is None:
         return None
     source = Source(*row)
+    details = ("citation.reference, citation.date, citation.place,"
+               " citation.believed")
     found = conn.execute(
-        "SELECT event.person_id, event.kind, citation.reference"
-        " FROM citation JOIN event ON event.id = citation.event_id"
-        " WHERE citation.source_id = ?"
-        " UNION ALL"
-        " SELECT spouse.id, 'marriage', citation.reference"
-        " FROM citation JOIN marriage ON marriage.id = citation.marriage_id"
-        " JOIN person AS spouse"
-        "   ON spouse.id IN (marriage.husband_id, marriage.wife_id)"
-        " WHERE citation.source_id = ?",
+        f"SELECT event.person_id, event.kind, {details}"
+        f" FROM citation JOIN event ON event.id = citation.event_id"
+        f" WHERE citation.source_id = ?"
+        f" UNION ALL"
+        f" SELECT spouse.id, 'marriage', {details}"
+        f" FROM citation JOIN marriage ON marriage.id = citation.marriage_id"
+        f" JOIN person AS spouse"
+        f"   ON spouse.id IN (marriage.husband_id, marriage.wife_id)"
+        f" WHERE citation.source_id = ?",
         (source.id, source.id)).fetchall()
     people = _load(conn, list({row[0] for row in found}))
-    source.citations = [(people[person_id], kind, reference)
-                        for person_id, kind, reference in found]
+    source.citations = [
+        (people[person_id], kind, _citation(source.id, source.title, *rest))
+        for person_id, kind, *rest in found]
     return source
 
 
@@ -641,62 +674,215 @@ def list_sources(conn):
                 " GROUP BY source.id ORDER BY source.id")]
 
 
-def cite(conn, person_id, kind, source_id, reference=None, spouse_id=None):
-    """Rest one of a person's facts on a source.
+@dataclass
+class CiteResult:
+    source: Source
+    fact: str  # the fact described, e.g. "the birth of Ann Hadley (5)"
+    added: bool = False  # a new citation, not one already recorded
+    changes: list = field(default_factory=list)  # in what the source says
+    believed: bool = False  # newly the one believed for the fact
+    instead_of: Source | None = None  # the source believed before
+    fact_changes: list = field(default_factory=list)  # to the fact itself
+
+
+def cite(conn, person_id, kind, source_id, reference=None, spouse_id=None,
+         date=None, place=None, clear=(), believe=False):
+    """Rest one of a person's facts on a source, saying what it says.
 
     kind is one of FACT_KINDS; for a marriage, spouse_id says which one when
-    the person has more than one. Returns (source, the fact described, False
-    if that citation was already recorded).
+    the person has more than one. date and place are what the source gives
+    for the fact; clear holds "date" or "place" to forget. Without a
+    reference, the fact's one citation of the source is the one meant, if
+    there is one.
+
+    With believe, the fact takes the date and place the source gives (keeping
+    what it doesn't give), and goes on following it until it is changed by
+    other means. A birth, baptism, death or burial not yet recorded is
+    recorded from the source this way.
     """
     with conn:
         source = _require_source(conn, source_id)
-        column, fact_id, fact = _fact(conn, person_id, kind, spouse_id)
-        if conn.execute(
-                f"SELECT 1 FROM citation WHERE source_id = ? AND {column} = ?"
-                f" AND reference IS ?",
-                (source.id, fact_id, reference)).fetchone():
-            return source, fact, False
-        conn.execute(
-            f"INSERT INTO citation (source_id, {column}, reference)"
-            f" VALUES (?, ?, ?)", (source.id, fact_id, reference))
-        return source, fact, True
+        date_text = str(date) if date else None
+        create = None
+        if believe and kind != "marriage" and (date_text or place):
+            create = (date_text, place)
+        fact = _fact(conn, person_id, kind, spouse_id, create)
+        result = CiteResult(source, fact.description)
+
+        rows = conn.execute(
+            f"SELECT id, reference, date, place, believed FROM citation"
+            f" WHERE source_id = ? AND {fact.column} = ? ORDER BY id",
+            (source.id, fact.id)).fetchall()
+        if reference is not None:
+            rows = [row for row in rows if row[1] == reference]
+        if len(rows) > 1:
+            references = ", ".join(row[1] or "none" for row in rows)
+            raise DatabaseError(
+                f"Source {source.id} is cited {len(rows)} times for "
+                f"{fact.description}; say which with --ref: {references}.")
+        if rows:
+            citation_id, _, old_date, old_place, was_believed = rows[0]
+            new_date = None if "date" in clear else (date_text or old_date)
+            new_place = None if "place" in clear else (place or old_place)
+            result.changes = [
+                (part, old, new) for part, old, new in (
+                    ("date", old_date, new_date),
+                    ("place", old_place, new_place)) if old != new]
+            conn.execute("UPDATE citation SET date = ?, place = ? WHERE id = ?",
+                         (new_date, new_place, citation_id))
+        else:
+            if clear:
+                raise DatabaseError(
+                    f"Source {source.id} isn't cited for {fact.description}, "
+                    f"so there is nothing to clear.")
+            new_date, new_place, was_believed = date_text, place, False
+            citation_id = conn.execute(
+                f"INSERT INTO citation (source_id, {fact.column}, reference,"
+                f" date, place) VALUES (?, ?, ?, ?, ?)",
+                (source.id, fact.id, reference, new_date, new_place)).lastrowid
+            result.added = True
+
+        if not (believe or was_believed):
+            return result
+        if not new_date and not new_place:
+            if was_believed:
+                raise DatabaseError(
+                    f"Source {source.id} is the one you believe for "
+                    f"{fact.description}, so it has to give a date or place.")
+            raise DatabaseError(
+                f"Source {source.id} doesn't give a date or place for "
+                f"{fact.description}. Say what it gives with --date or "
+                f"--place.")
+        if not was_believed:
+            previous = conn.execute(
+                f"SELECT source.id, source.title FROM citation"
+                f" JOIN source ON source.id = citation.source_id"
+                f" WHERE citation.{fact.column} = ? AND citation.believed",
+                (fact.id,)).fetchone()
+            result.instead_of = Source(*previous) if previous else None
+            conn.execute(f"UPDATE citation SET believed = 0"
+                         f" WHERE {fact.column} = ?", (fact.id,))
+            conn.execute("UPDATE citation SET believed = 1 WHERE id = ?",
+                         (citation_id,))
+            result.believed = True
+        if fact.created:
+            result.fact_changes = [
+                (f"{kind} {part}", None, value)
+                for part, value in (("date", date_text), ("place", place))
+                if value]
+        result.fact_changes += _follow(conn, fact, new_date, new_place)
+        return result
+
+
+def _follow(conn, fact, date, place):
+    """Give a fact the date and place a source gives, keeping what it doesn't
+    give. Returns (what, old, new) for each change."""
+    old_date, old_place = conn.execute(
+        f"SELECT date, place FROM {fact.table} WHERE id = ?",
+        (fact.id,)).fetchone()
+    new_date, new_place = date or old_date, place or old_place
+    if (new_date, new_place) == (old_date, old_place):
+        return []
+    conn.execute(
+        f"UPDATE {fact.table} SET date = ?, date_sort = ?, place = ?"
+        f" WHERE id = ?",
+        (new_date, parse_date(new_date).sort_key if new_date else None,
+         new_place, fact.id))
+    return [(f"{fact.kind} {part}", old, new) for part, old, new in (
+        ("date", old_date, new_date), ("place", old_place, new_place))
+        if old != new]
+
+
+def _drop_disagreeing_belief(conn, table, fact_id, kind):
+    """After a fact is changed by other means, stop it following the source
+    believed for it if they no longer agree. Returns a note saying so, or
+    nothing."""
+    row = conn.execute(
+        f"SELECT citation.id, source.id, source.title, citation.date,"
+        f" citation.place, fact.date, fact.place FROM citation"
+        f" JOIN source ON source.id = citation.source_id"
+        f" JOIN {table} AS fact ON fact.id = citation.{table}_id"
+        f" WHERE citation.{table}_id = ? AND citation.believed",
+        (fact_id,)).fetchone()
+    if row is None:
+        return []
+    citation_id, source_id, title, date, place, fact_date, fact_place = row
+    if (not date or date == fact_date) and (not place or place == fact_place):
+        return []
+    conn.execute("UPDATE citation SET believed = 0 WHERE id = ?",
+                 (citation_id,))
+    says = ", ".join(part for part in (date, place) if part)
+    return [f"The {kind} no longer follows source {source_id} ({title}), "
+            f"which gives {says}."]
 
 
 def uncite(conn, person_id, kind, source_id, reference=None, spouse_id=None):
     """Take a source off one of a person's facts: only the citation with the
     reference given, or with no reference given, every citation of that
-    source for the fact. Returns (source, the fact described, the number of
-    citations removed)."""
+    source for the fact. The fact itself is kept as it is. Returns (source,
+    the fact described, the number of citations removed, whether the one
+    believed was among them)."""
     with conn:
         source = _require_source(conn, source_id)
-        column, fact_id, fact = _fact(conn, person_id, kind, spouse_id)
-        query = f"DELETE FROM citation WHERE source_id = ? AND {column} = ?"
-        params = [source.id, fact_id]
+        fact = _fact(conn, person_id, kind, spouse_id)
+        where = f"WHERE source_id = ? AND {fact.column} = ?"
+        params = [source.id, fact.id]
         if reference is not None:
-            query += " AND reference = ?"
+            where += " AND reference = ?"
             params.append(reference)
-        removed = conn.execute(query, params).rowcount
+        removed, believed = conn.execute(
+            f"SELECT count(*), coalesce(max(believed), 0) FROM citation"
+            f" {where}", params).fetchone()
         if not removed:
             with_reference = (f" with the reference {reference}"
                               if reference is not None else "")
             raise DatabaseError(
-                f"Source {source.id} isn't cited{with_reference} for {fact}.")
-        return source, fact, removed
+                f"Source {source.id} isn't cited{with_reference} for "
+                f"{fact.description}.")
+        conn.execute(f"DELETE FROM citation {where}", params)
+        return source, fact.description, removed, bool(believed)
 
 
-def _fact(conn, person_id, kind, spouse_id):
-    """("event_id" or "marriage_id", its id, a description) for a fact."""
+@dataclass
+class _Fact:
+    table: str  # "event" or "marriage"
+    id: int
+    kind: str
+    description: str
+    created: bool = False
+
+    @property
+    def column(self):
+        return f"{self.table}_id"
+
+
+def _fact(conn, person_id, kind, spouse_id, create=None):
+    """A person's birth, baptism, death, burial or marriage.
+
+    create, as (date, place), records a missing birth, baptism, death or
+    burial; without it, a missing fact is refused.
+    """
     person = _require(conn, person_id)
     if kind != "marriage":
+        description = f"the {kind} of {person}"
         row = conn.execute(
             "SELECT id FROM event WHERE person_id = ? AND kind = ?"
             " ORDER BY id LIMIT 1", (person.id, kind)).fetchone()
-        if row is None:
+        if row:
+            return _Fact("event", row[0], kind, description)
+        if create is None:
             raise DatabaseError(
                 f"No {kind} is recorded for {person}. Record its date or "
                 f"place first, e.g. kindred edit {person.id} --{kind}-date "
-                f"DATE.")
-        return "event_id", row[0], f"the {kind} of {person}"
+                f"DATE, or give what a source says with --date or --place "
+                f"and --believe.")
+        date, place = create
+        event_id = conn.execute(
+            "INSERT INTO event (person_id, kind, date, date_sort, place)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (person.id, kind, date,
+             parse_date(date).sort_key if date else None, place)).lastrowid
+        return _Fact("event", event_id, kind, description, created=True)
 
     rows = conn.execute(
         "SELECT id, husband_id, wife_id FROM marriage"
@@ -718,9 +904,9 @@ def _fact(conn, person_id, kind, spouse_id):
             f"{person} has {len(rows)} marriages recorded; say which with "
             f"--spouse NUMBER: {spouses}.")
     marriage_id, husband_id, wife_id = rows[0]
-    return ("marriage_id", marriage_id,
-            f"the marriage of {_require(conn, husband_id)} and "
-            f"{_require(conn, wife_id)}")
+    return _Fact("marriage", marriage_id, "marriage",
+                 f"the marriage of {_require(conn, husband_id)} and "
+                 f"{_require(conn, wife_id)}")
 
 
 def _check_title_free(conn, title, but=None):

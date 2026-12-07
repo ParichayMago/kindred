@@ -176,13 +176,18 @@ def _parser():
         help="say which source a birth, baptism, marriage, death or burial "
              "rests on",
         description="Rest one of a person's facts on a source, with the "
-                    "exact reference within it. A fact can rest on several "
-                    "sources, and one source on many facts. The fact has to "
-                    "be recorded first.",
-        epilog="Examples: kindred cite 14 birth --source 1 --ref \"HO "
-               "107/2029 folio 112 page 14\"; kindred cite 24 marriage "
-               "--spouse 25 --source 3 --ref \"entry 41\"; kindred cite 14 "
-               "birth --source 1 --remove")
+                    "exact reference within it and the date and place the "
+                    "source gives for it. A fact can rest on several "
+                    "sources, and one source on many facts. With --believe, "
+                    "the fact takes the date and place this source gives. "
+                    "Running it again for a source already cited for the "
+                    "fact changes the date or place given.",
+        epilog=f"Dates can be written like {EXAMPLES}. Examples: kindred "
+               f"cite 14 birth --source 1 --ref \"HO 107/2029 folio 112 page "
+               f"14\" --date \"about 1842\" --place Sedgley; kindred cite 14 "
+               f"birth --source 4 --believe; kindred cite 24 marriage "
+               f"--spouse 25 --source 3 --ref \"entry 41\"; kindred cite 14 "
+               f"birth --source 1 --remove")
     cite.add_argument("id", type=int, help="the person's number")
     cite.add_argument("fact", choices=db.FACT_KINDS, metavar="FACT",
                       help="birth, baptism, marriage, death or burial")
@@ -191,6 +196,18 @@ def _parser():
     cite.add_argument("--ref", metavar="TEXT",
                       help="where in the source, e.g. a piece, folio and "
                            "page, or an entry number")
+    cite.add_argument("--date", metavar="DATE",
+                      help="the date the source gives for the fact")
+    cite.add_argument("--place", metavar="PLACE",
+                      help="the place the source gives for the fact")
+    cite.add_argument(
+        "--clear", action="append", default=[], choices=["date", "place"],
+        metavar="WHAT", help="forget the date or place recorded as given by "
+                             "the source")
+    cite.add_argument("--believe", action="store_true",
+                      help="believe this source: the fact takes the date and "
+                           "place it gives, keeping any it doesn't give, and "
+                           "is shown that way everywhere")
     cite.add_argument("--spouse", type=int, metavar="NUMBER",
                       help="for a marriage, the spouse's number; needed when "
                            "the person has more than one marriage")
@@ -436,8 +453,7 @@ def _edit(args, out):
     if not changes:
         print(f"Nothing changed: {person} was already recorded like this.",
               file=out)
-    for what, old, new in changes:
-        print(_change(what, old, new), file=out)
+    _print_changes(changes, out)
     print(file=out)
     _print_page(person, out)
 
@@ -538,10 +554,19 @@ def _marriage(args, out):
     elif not changes:
         print(f"Nothing changed: the marriage of {husband} and {wife} was "
               f"already recorded like this.", file=out)
-    for what, old, new in changes or ():
-        print(_change(what + of, old, new), file=out)
+    _print_changes(changes or (), out, of)
     print(file=out)
     _print_page(husband, out)
+
+
+def _print_changes(changes, out, of=""):
+    """Each change as (what, old, new), or as a sentence of its own."""
+    for change in changes:
+        if isinstance(change, str):
+            print(change, file=out)
+        else:
+            what, old, new = change
+            print(_change(what + of, old, new), file=out)
 
 
 def _change(what, old, new):
@@ -640,41 +665,84 @@ def _print_source(source, out):
         return
     labels = dict(_EVENT_LABELS, marriage="Married")
     found = sorted(source.citations, key=lambda row: (
-        _family_order(row[0]), _KIND_ORDER.index(row[1]), row[2] or ""))
-    _print_table([(str(person.id), person.name, labels[kind], reference or "")
-                  for person, kind, reference in found],
-                 out, right_aligned={0})
+        _family_order(row[0]), _KIND_ORDER.index(row[1]),
+        row[2].reference or ""))
+    marks = any(citation.believed for _, _, citation in found)
+    rows = [(str(person.id), person.name,
+             (_believed_mark(citation) if marks else "") + labels[kind],
+             str(citation.date or ""), citation.place or "",
+             citation.reference or "")
+            for person, kind, citation in found]
+    _print_table(_without_empty(rows, (3, 4)), out, right_aligned={0})
+
+
+def _believed_mark(citation):
+    return "\u2713 " if citation.believed else "  "
 
 
 def _cite(args, out):
     if args.spouse is not None and args.fact != "marriage":
         raise UsageError("--spouse only goes with a marriage.")
-    reference = None
-    if args.ref is not None:
-        reference = " ".join(args.ref.split())
-        if not reference:
-            raise UsageError("The reference is empty. Leave out --ref if the "
-                             "source has none.")
+    if args.remove and (args.date or args.place or args.clear
+                        or args.believe):
+        raise UsageError("--remove can't go with --date, --place, --clear or "
+                         "--believe.")
+    for what in args.clear:
+        if getattr(args, what) is not None:
+            raise UsageError(f"--{what} and --clear {what} can't go together.")
+    for what, text in (("reference", args.ref), ("date", args.date),
+                       ("place", args.place)):
+        if text is not None and not text.strip():
+            hint = ("Leave out --ref if the source has none."
+                    if what == "reference" else
+                    f"Leave out --{what} if the source doesn't give one.")
+            raise UsageError(f"The {what} is empty. {hint}")
+    reference = _place_option(args.ref)
+    date = _date_option(args.date, "Date")
+    place = _place_option(args.place)
+
     conn = db.open_existing(_db_path(args))
     try:
         if args.remove:
-            source, fact, removed = db.uncite(
+            source, fact, removed, believed = db.uncite(
                 conn, args.id, args.fact, args.source, reference, args.spouse)
             citations = "citation" if removed == 1 else f"{removed} citations"
-            message = f"Removed the {citations} of {source} for {fact}."
+            lines = [f"Removed the {citations} of {source} for {fact}."]
+            if believed:
+                lines.append(f"{fact[0].upper()}{fact[1:]} no longer follows "
+                             f"a source you believe; its date and place stay "
+                             f"as they are.")
         else:
-            source, fact, added = db.cite(
-                conn, args.id, args.fact, args.source, reference, args.spouse)
-            if added:
-                message = f"Cited {source} for {fact}."
-            else:
-                message = (f"Nothing changed: {source} was already cited for "
-                           f"{fact} like this.")
+            result = db.cite(conn, args.id, args.fact, args.source, reference,
+                             args.spouse, date, place, set(args.clear),
+                             args.believe)
+            lines = _cite_lines(result)
         person = db.get_person(conn, args.id)
     finally:
         conn.close()
-    print(message + "\n", file=out)
+    for line in lines:
+        print(line, file=out)
+    print(file=out)
     _print_page(person, out)
+
+
+def _cite_lines(result):
+    source, fact = result.source, result.fact
+    lines = []
+    if result.added:
+        lines.append(f"Cited {source} for {fact}.")
+    for part, old, new in result.changes:
+        lines.append(_change(f"{part} source {source.id} gives for {fact}",
+                             old, new))
+    if result.believed:
+        instead = (f", instead of {result.instead_of}"
+                   if result.instead_of else "")
+        lines.append(f"Believed {source} for {fact}{instead}.")
+    lines += [_change(*change) for change in result.fact_changes]
+    if not lines:
+        lines.append(f"Nothing changed: {source} was already cited for "
+                     f"{fact} like this.")
+    return lines
 
 
 def _list(args, out):
@@ -726,14 +794,14 @@ def _print_page(person, out):
     print(f"Person {person.id}", file=out)
     print(file=out)
 
-    events = [(label, person.event(kind))
-              for kind, label in _EVENT_LABELS.items() if person.event(kind)]
-    rows = [(label, str(event.date) if event.date else "", event.place or "")
-            for label, event in events]
+    rows = []
+    for kind, label in _EVENT_LABELS.items():
+        event = person.event(kind)
+        if event:
+            rows.append((label, str(event.date or ""), event.place or "", ""))
+            rows += _citation_rows(event.citations)
     if rows:
-        for line, (_, event) in zip(_table_lines(rows), events):
-            print(line, file=out)
-            _print_citations(event.citations, out)
+        _print_table(_without_empty(rows, (1, 2)), out)
     else:
         print("  No birth, baptism, death or burial recorded.", file=out)
 
@@ -793,12 +861,15 @@ def _print_families(person, out):
         else:
             print(f"{family.partner_role.capitalize()} not recorded", file=out)
 
-        if family.marriage:
-            details = [str(family.marriage.date or ""),
-                       family.marriage.place or ""]
+        marriage = family.marriage
+        if marriage and marriage.citations:
+            _print_table(_without_empty(
+                [("Married", str(marriage.date or ""), marriage.place or "",
+                  "")] + _citation_rows(marriage.citations), (1, 2)), out)
+        elif marriage:
+            details = [str(marriage.date or ""), marriage.place or ""]
             print(("  Married  " + "  ".join(d for d in details if d))
                   .rstrip(), file=out)
-            _print_citations(family.marriage.citations, out)
         elif family.partner:
             print("  No marriage recorded", file=out)
 
@@ -820,23 +891,26 @@ def _lifespan(person):
     return ""
 
 
-def _print_citations(citations, out):
-    """The sources a fact rests on, beneath it."""
-    if citations:
-        _print_table([(f"Source {c.source_id}", str(c)) for c in citations],
-                     out, indent="    ")
+def _citation_rows(citations):
+    """Rows for the sources a fact rests on, to go beneath it, with the date
+    and place each gives beneath the fact's own."""
+    return [("  " + _believed_mark(c) + f"Source {c.source_id}",
+             str(c.date or ""), c.place or "", str(c)) for c in citations]
+
+
+def _without_empty(rows, columns):
+    """The rows without those of the columns given that are empty in all of
+    them, so that a source's title isn't pushed along by a gap."""
+    if not any(row[-1] for row in rows):
+        return rows  # nothing follows the gap
+    kept = [i for i in range(len(rows[0]))
+            if i not in columns or any(row[i] for row in rows)]
+    return [tuple(row[i] for i in kept) for row in rows]
 
 
 def _print_table(rows, out, right_aligned=(), indent="  "):
-    for line in _table_lines(rows, right_aligned, indent):
-        print(line, file=out)
-
-
-def _table_lines(rows, right_aligned=(), indent="  "):
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-    lines = []
     for row in rows:
         cells = [cell.rjust(width) if i in right_aligned else cell.ljust(width)
                  for i, (cell, width) in enumerate(zip(row, widths))]
-        lines.append((indent + "  ".join(cells)).rstrip())
-    return lines
+        print((indent + "  ".join(cells)).rstrip(), file=out)

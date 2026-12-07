@@ -150,46 +150,98 @@ listed so you can choose by number:
 ## Sources
 
 Keep a list of the sources you take facts from, then say which source each
-fact rests on. Add a source by its title; `source add` prints its number:
+fact rests on and what it says. Add a source by its title; `source add` prints
+its number:
 
     kindred source add "1851 census of Sedgley"
     kindred source add "All Saints baptism register"
 
 Cite a source for a person's birth, baptism, marriage, death or burial, with
-the exact reference within it. The fact has to be recorded first:
+the exact reference within it and the date and place the source gives for the
+fact, written the same way as any other date and place:
 
-    kindred cite 14 birth --source 1 --ref "HO 107/2029 folio 112 page 14"
-    kindred cite 14 baptism --source 2 --ref "entry 312"
+    kindred cite 14 birth --source 1 --ref "HO 107/2029 folio 112 page 14" \
+        --date "about 1842" --place "Sedgley, Staffordshire"
+    kindred cite 14 birth --source 4 --ref "RG 9/1985 folio 40 page 3" \
+        --date "about 1843" --place Sedgley
+    kindred cite 14 birth --source 5 --ref "Dudley 6c 45" --date "about 1841"
+    kindred cite 14 baptism --source 2 --ref "entry 312" \
+        --date "6 Mar 1842" --place "All Saints, Sedgley"
 
-A fact can rest on more than one source. The person's page shows each source
-under the fact it supports:
+A fact can rest on more than one source, and sources often disagree. The
+person's page shows each source under the fact, with the date and place it
+gives lined up under the fact's own, so differences stand out:
 
     William Hadley
     Person 14
 
-      Born      about 1842  Sedgley
-        Source 1  1851 census of Sedgley, HO 107/2029 folio 112 page 14
-        Source 2  All Saints baptism register, entry 312
-      Baptised  6 Mar 1842  All Saints, Sedgley
-        Source 2  All Saints baptism register, entry 312
+      Born          about 1842  Sedgley
+          Source 1  about 1842  Sedgley, Staffordshire  1851 census of Sedgley, HO 107/2029 folio 112 page 14
+          Source 4  about 1843  Sedgley                 1861 census of Sedgley, RG 9/1985 folio 40 page 3
+          Source 5  about 1841                          Death certificate of William Hadley, Dudley 6c 45
+      Baptised      6 Mar 1842  All Saints, Sedgley
+          Source 2  6 Mar 1842  All Saints, Sedgley     All Saints baptism register, entry 312
+
+Leave out `--date` or `--place` when the source doesn't give one, and `--ref`
+when it has no reference, such as a family Bible. Citing a source again for the
+same fact changes the date or place it gives, keeping the one you leave out;
+`--clear date` or `--clear place` forgets one. When a fact has the same source
+more than once, under different references, say which with `--ref`.
+
+### Choosing the source you believe
+
+Say which source you believe with `--believe`. The fact takes the date and
+place that source gives, and keeps its own where the source gives none. That is
+the date and place used everywhere else: in `kindred list`, in sorting, and
+beside the person's name on their relatives' pages. The source is marked with
+✓:
+
+    kindred cite 14 birth --source 1 --believe
+
+    Believed source 1 (1851 census of Sedgley) for the birth of William Hadley (14).
+    Changed the birth place from Sedgley to Sedgley, Staffordshire.
+
+    William Hadley
+    Person 14
+
+      Born          about 1842  Sedgley, Staffordshire
+        ✓ Source 1  about 1842  Sedgley, Staffordshire  1851 census of Sedgley, HO 107/2029 folio 112 page 14
+          Source 4  about 1843  Sedgley                 1861 census of Sedgley, RG 9/1985 folio 40 page 3
+          Source 5  about 1841                          Death certificate of William Hadley, Dudley 6c 45
+
+`--believe` can go with the date and place in the same command. Believing
+another source for the fact moves the mark to it. Correcting what the believed
+source gives corrects the fact too. A birth, baptism, death or burial that
+isn't recorded yet is recorded from the source you believe, so
+`kindred cite 14 death --source 5 --date "Mar 1880" --place Dudley --believe`
+works on its own. Otherwise the fact has to be recorded first.
+
+If you change the fact's date or place with `edit` or `marriage` so that it no
+longer agrees with the source you believe, the mark comes off, and Kindred says
+so:
+
+    Changed the birth date from about 1842 to 1842.
+    The birth no longer follows source 1 (1851 census of Sedgley), which gives about 1842, Sedgley, Staffordshire.
+
+### Marriages and sources used for many people
 
 A marriage is cited from either spouse, and its sources show on both their
 pages, under the `Married` line. When someone has more than one marriage, say
 which with `--spouse`:
 
-    kindred cite 24 marriage --spouse 25 --source 3 --ref "entry 41"
-
-Leave out `--ref` for a source with no reference, such as a family Bible.
+    kindred cite 24 marriage --spouse 25 --source 3 --ref "entry 41" \
+        --date "25 Dec 1863" --place "St Giles, Sedgley"
 
 One source can be cited for any number of people. `kindred source list` shows
 every source with its number and how many facts it's cited for, and
-`kindred source show 1` shows every fact that rests on it:
+`kindred source show 1` shows every fact that rests on it, with what it gives
+and ✓ where it's the source you believe:
 
     1851 census of Sedgley
     Source 1
 
-      14  William Hadley  Born  HO 107/2029 folio 112 page 14
-      25  Mary Ann Round  Born  HO 107/2029 folio 112 page 14
+      14  William Hadley  ✓ Born  about 1842  Sedgley, Staffordshire  HO 107/2029 folio 112 page 14
+      25  Mary Ann Round    Born  about 1819                          HO 107/2029 folio 112 page 14
 
 Kindred refuses a second source with the same title, matched the same way as
 `find`, so that each source is kept once and cited by its number.
@@ -211,7 +263,8 @@ the place removes the fact, along with its citations, and says which went.
 Removing a marriage removes its citations in the same way.
 
 Take a source off a fact. With `--ref`, only that citation is removed;
-without it, every citation of that source for the fact:
+without it, every citation of that source for the fact. The fact keeps its date
+and place, even if it was the source you believed:
 
     kindred cite 14 birth --source 1 --ref "HO 107/2029 folio 112 page 41" --remove
 
@@ -235,8 +288,9 @@ Remove a marriage, or clear its date or place:
 Remove a person, such as someone added twice. Kindred shows their page and asks
 before removing anything; `--yes` skips the question. Their birth, death and
 links to parents, children and spouses go with them, along with the citations
-of those facts, but the people they were linked to and the sources stay. A removed person's number is never given to anyone else, so a
-number in your notes can't come to mean someone new:
+of those facts, but the people they were linked to and the sources stay. A
+removed person's number is never given to anyone else, so a number in your
+notes can't come to mean someone new:
 
     kindred remove 67
 
