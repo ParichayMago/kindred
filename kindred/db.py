@@ -466,6 +466,50 @@ def list_marriages(conn):
                 " ORDER BY id")]
 
 
+@dataclass
+class RecordedFact:
+    """One fact, with whether any source is cited for it."""
+
+    person: Person  # whose fact it is; for a marriage, the husband
+    kind: str  # an event kind, "marriage", "father" or "mother"
+    date: Date | None = None
+    place: str | None = None
+    other: Person | None = None  # the wife, or the father or mother
+    sourced: bool = False
+
+
+def list_facts(conn):
+    """Every birth, baptism, death, burial, marriage and parent recorded,
+    each once, in no set order."""
+    people = {person.id: person for person in list_people(conn)}
+    facts = []
+    cited = {row[0] for row in conn.execute(
+        "SELECT DISTINCT event_id FROM citation WHERE event_id IS NOT NULL")}
+    for person in people.values():
+        facts += [RecordedFact(person, event.kind, event.date, event.place,
+                               sourced=event.id in cited)
+                  for event in person.events]
+
+    cited = {row[0] for row in conn.execute(
+        "SELECT DISTINCT marriage_id FROM citation"
+        " WHERE marriage_id IS NOT NULL")}
+    for marriage_id, husband_id, wife_id, date, place in conn.execute(
+            "SELECT id, husband_id, wife_id, date, place FROM marriage"
+            " ORDER BY id"):
+        facts.append(RecordedFact(
+            people[husband_id], "marriage", parse_date(date) if date else None,
+            place, people[wife_id], marriage_id in cited))
+
+    cited = set(conn.execute(
+        "SELECT DISTINCT child_id, role FROM parent_citation"))
+    for child_id, role, parent_id in conn.execute(
+            "SELECT child_id, role, parent_id FROM parent"):
+        facts.append(RecordedFact(people[child_id], role,
+                                  other=people[parent_id],
+                                  sourced=(child_id, role) in cited))
+    return facts
+
+
 def set_parents(conn, child_id, parents, remove=()):
     """Record a child's parents, given as {"father": id, "mother": id}.
 

@@ -232,6 +232,22 @@ def _parser():
                     "oldest first.")
     people.set_defaults(run=_list)
 
+    unsourced = commands.add_parser(
+        "unsourced", parents=[db_option],
+        help="list the facts that have no source",
+        description="List every birth, baptism, marriage, death, burial, "
+                    "father and mother recorded with no source cited for "
+                    "it, by surname and then oldest first, and count them.",
+        epilog="Examples: kindred unsourced; kindred unsourced --person 24; "
+               "kindred unsourced --surname hadley")
+    narrow = unsourced.add_mutually_exclusive_group()
+    narrow.add_argument("--person", type=int, metavar="NUMBER",
+                        help="only this person's facts")
+    narrow.add_argument("--surname", metavar="NAME",
+                        help="only the facts of people with this surname; "
+                             "capitals, accents and apostrophes don't matter")
+    unsourced.set_defaults(run=_unsourced)
+
     return parser
 
 
@@ -788,6 +804,83 @@ def _cite_lines(result):
         lines.append(f"Nothing changed: {source} was already cited for "
                      f"{fact} like this.")
     return lines
+
+
+def _unsourced(args, out):
+    surname_wanted = None
+    if args.surname is not None:
+        surname_wanted = fold(" ".join(args.surname.split()))
+        if not surname_wanted:
+            raise UsageError("The surname is empty.")
+    conn = db.open_existing(_db_path(args))
+    try:
+        facts = db.list_facts(conn)
+        person = None
+        if args.person is not None:
+            person = db.get_person(conn, args.person)
+            if person is None:
+                raise UsageError(f"There is no person {args.person}.")
+    finally:
+        conn.close()
+
+    if person is not None:
+        def wanted(p):
+            return p.id == person.id
+        scope = f" for {person}"
+    elif surname_wanted is not None:
+        def wanted(p):
+            return fold(surname(p.name)) == surname_wanted
+        bearers = [f.person for f in facts if wanted(f.person)] + [
+            f.other for f in facts if f.other and wanted(f.other)]
+        if not bearers:
+            raise UsageError(f"No one with a fact recorded has the surname "
+                             f"{' '.join(args.surname.split())}.")
+        scope = f" for the surname {surname(bearers[0].name)}"
+    else:
+        def wanted(p):
+            return True
+        scope = ""
+
+    # A marriage is listed once, under the husband unless only the wife is
+    # wanted.
+    chosen = []
+    for fact in facts:
+        if wanted(fact.person):
+            chosen.append((fact.person, fact))
+        elif fact.kind == "marriage" and wanted(fact.other):
+            chosen.append((fact.other, fact))
+    if not chosen:
+        print(f"No facts are recorded{scope}.", file=out)
+        return
+
+    missing = [(who, fact) for who, fact in chosen if not fact.sourced]
+    missing.sort(key=lambda row: (
+        _family_order(row[0]), _KIND_ORDER.index(row[1].kind),
+        row[1].date is None, row[1].date.sort_key if row[1].date else 0))
+    if missing:
+        rows = [(str(who.id), who.name, _fact_label(who, fact),
+                 str(fact.date or ""), fact.place or "")
+                for who, fact in missing]
+        _print_table([("", "Name", "Fact", "Date", "Place")] + rows, out,
+                     right_aligned={0}, indent="")
+        print(file=out)
+        facts_word = "fact" if len(chosen) == 1 else "facts"
+        verb = "has" if len(missing) == 1 else "have"
+        print(f"{len(missing)} of {len(chosen)} {facts_word}{scope} {verb} no "
+              f"source.", file=out)
+    else:
+        every = "The 1 fact" if len(chosen) == 1 else f"All {len(chosen)} facts"
+        verb = "has" if len(chosen) == 1 else "have"
+        print(f"{every}{scope} {verb} a source.", file=out)
+
+
+def _fact_label(who, fact):
+    if fact.kind == "marriage":
+        spouse = fact.other if who is fact.person else fact.person
+        return f"Married: {spouse}"
+    if fact.kind in db.ROLES:
+        return f"{fact.kind.capitalize()}: {fact.other}"
+    return _EVENT_LABELS[fact.kind]
 
 
 def _list(args, out):

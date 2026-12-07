@@ -275,6 +275,35 @@ and ✓ on what you believe it for. A parent it names is shown as, say,
 Kindred refuses a second source with the same title, matched the same way as
 `find`, so that each source is kept once and cited by its number.
 
+### Facts with no source
+
+`kindred unsourced` lists every birth, baptism, marriage, death, burial, father
+and mother that has no source cited, by surname and then oldest first, and
+counts them, so you can watch the number go down:
+
+    kindred unsourced
+
+       Name            Fact                      Date         Place
+    3  Hannah Bate     Born                      1818
+    2  William Hadley  Born                      1815
+    2  William Hadley  Married: Hannah Bate (3)  25 Dec 1840  Sedgley
+    2  William Hadley  Died                      1880
+    1  William Hadley  Born                      about 1842
+    1  William Hadley  Mother: Hannah Bate (3)
+    4  Seán O’Donovan  Born                                   Castlehaven
+
+    7 of 9 facts have no source.
+
+A marriage counts once and is listed under the husband. Narrow the list to one
+person, or to everyone with one surname (matched like `find`: capitals,
+accents and apostrophes don't matter). A marriage then shows under whichever
+spouse is wanted:
+
+    kindred unsourced --person 24
+    kindred unsourced --surname hadley
+
+    5 of 7 facts for the surname Hadley have no source.
+
 ## Corrections
 
 Each of these says what it changed and shows the page afterwards.

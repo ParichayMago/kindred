@@ -1393,6 +1393,98 @@ class ParentSourceTest(KindredTestCase):
         self.assertNotIn("Source", self.ok("show", "1"))
 
 
+class UnsourcedTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("William Hadley", "--birth-date", "about 1842",
+                 "--baptism-date", "6 Mar 1842",
+                 "--baptism-place", "All Saints, Sedgley"),            # 1
+                ("William Hadley", "--birth-date", "1815",
+                 "--death-date", "1880"),                             # 2
+                ("Hannah Bate", "--birth-date", "1818"),              # 3
+                ("Seán O’Donovan", "--birth-place", "Castlehaven"),   # 4
+                ("Mary Smith",)]:                                     # 5
+            self.ok("add", *argv)
+        self.ok("parents", "1", "--father", "2", "--mother", "3")
+        self.ok("marriage", "--husband", "2", "--wife", "3",
+                "--date", "25 Dec 1840", "--place", "Sedgley")
+        self.ok("source", "add", "All Saints baptism register")
+        self.ok("cite", "1", "baptism", "--source", "1")
+        self.ok("cite", "1", "father", "--source", "1")
+
+    def test_lists_every_fact_with_no_source_and_counts_them(self):
+        self.assertEqual(
+            self.ok("unsourced"),
+            "   Name            Fact                      Date         Place\n"
+            "3  Hannah Bate     Born                      1818\n"
+            "2  William Hadley  Born                      1815\n"
+            "2  William Hadley  Married: Hannah Bate (3)  25 Dec 1840  "
+            "Sedgley\n"
+            "2  William Hadley  Died                      1880\n"
+            "1  William Hadley  Born                      about 1842\n"
+            "1  William Hadley  Mother: Hannah Bate (3)\n"
+            "4  Seán O’Donovan  Born                                   "
+            "Castlehaven\n"
+            "\n"
+            "7 of 9 facts have no source.\n")
+
+    def test_count_goes_down_as_sources_are_cited(self):
+        self.ok("cite", "2", "marriage", "--source", "1")
+        self.ok("cite", "1", "mother", "--source", "1")
+        out = self.ok("unsourced")
+        self.assertNotIn("Married", out)
+        self.assertNotIn("Mother", out)
+        self.assertTrue(out.endswith("\n5 of 9 facts have no source.\n"))
+
+    def test_narrowed_to_one_person(self):
+        self.assertEqual(
+            self.ok("unsourced", "--person", "1"),
+            "   Name            Fact                     Date        Place\n"
+            "1  William Hadley  Born                     about 1842\n"
+            "1  William Hadley  Mother: Hannah Bate (3)\n"
+            "\n"
+            "2 of 4 facts for William Hadley (1) have no source.\n")
+        # A wife's marriage is listed under her.
+        self.assertIn("3  Hannah Bate  Married: William Hadley (2)  "
+                      "25 Dec 1840  Sedgley\n",
+                      self.ok("unsourced", "--person", "3"))
+
+    def test_narrowed_to_one_surname(self):
+        out = self.ok("unsourced", "--surname", "HADLEY")
+        self.assertNotIn("Hannah Bate  ", out)
+        self.assertIn("Married: Hannah Bate (3)", out)
+        self.assertTrue(out.endswith(
+            "\n5 of 7 facts for the surname Hadley have no source.\n"))
+        self.assertTrue(self.ok("unsourced", "--surname", "odonovan")
+                        .endswith("\n1 of 1 fact for the surname O’Donovan "
+                                  "has no source.\n"))
+
+    def test_when_everything_has_a_source(self):
+        self.ok("cite", "4", "birth", "--source", "1")
+        self.assertEqual(self.ok("unsourced", "--person", "4"),
+                         "The 1 fact for Seán O’Donovan (4) has a source.\n")
+        self.assertEqual(self.ok("unsourced", "--person", "5"),
+                         "No facts are recorded for Mary Smith (5).\n")
+
+    def test_refusals(self):
+        self.assertIn("There is no person 9.",
+                      self.fails("unsourced", "--person", "9"))
+        self.assertIn("No one with a fact recorded has the surname Jones.",
+                      self.fails("unsourced", "--surname", "Jones"))
+        self.assertIn("The surname is empty.",
+                      self.fails("unsourced", "--surname", " "))
+
+    def test_empty_database(self):
+        self.ok("init", "--db", str(self.folder / "new.db"))
+        self.assertEqual(
+            self.ok("unsourced", "--db", str(self.folder / "new.db")),
+            "No facts are recorded.\n")
+
+
 class UpgradeTest(KindredTestCase):
 
     def test_first_format_database_is_upgraded_and_kept(self):
