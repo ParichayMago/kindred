@@ -361,14 +361,22 @@ Write dates the way you know them:
 |-----------------|-------------------------|------------------------------------|
 | the year        | `1931`                  |                                    |
 | month and year  | `Mar 1921`              | `March 1921`, `Sept 1921`          |
+| the quarter     | `Sep quarter 1870`      | `Sep qtr 1870`, `Q3 1870`, `1870 Q3` |
 | the full date   | `9 Aug 1868`            | `9th August 1868`, `Aug 9, 1868`, `1868-08-09` |
 | roughly         | `about 1842`            | `abt`, `circa`, `c.`, `c1842`, `ca` |
 | an upper limit  | `before 1871`           | `bef`                              |
 | a lower limit   | `after 1900`            | `aft`                              |
 | a range         | `between 1840 and 1845` | `bet`                              |
 
-`about`, `before` and `after` work with any of the first three forms, e.g.
-`before 9 Aug 1868`. Years must have four digits, and the month must be a word,
+The quarter is the one a birth, marriage or death was registered in, as the
+civil registration indexes give it. It is named after the month it ends with:
+the Mar quarter is January to March, `Q3` is the Sep quarter (July to
+September), and so on. It is shown as `Sep quarter 1870`, given as 1870 in
+lists and beside names, and sorted as the quarter's first month, so it comes
+after `1870` and `Jun 1870` and before `Aug 1870`.
+
+`about`, `before` and `after` work with any of the first four forms, e.g.
+`before 9 Aug 1868` or `before Sep quarter 1870`. Years must have four digits, and the month must be a word,
 so `9/8/1868` (9 August or 8 September?) is refused. Impossible dates such as
 `31 Apr 1868` are refused too. 29 February is accepted in any year divisible
 by four, because the Julian calendar, still used in many places in the 1700s

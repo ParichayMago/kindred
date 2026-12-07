@@ -4,6 +4,8 @@ Accepted forms (case-insensitive, abbreviations with or without a full stop):
 
     1931                    a year
     Mar 1921                a month and year
+    Sep quarter 1870        a registration quarter, named after its last
+                            month (also "Sep qtr 1870", "Q3 1870", "1870 Q3")
     9 Aug 1868              a full date (also "Aug 9, 1868", "9th August 1868",
                             "1868-08-09")
     about 1842              also abt, circa, c., ca.
@@ -43,8 +45,11 @@ _QUALIFIERS = {
 # 1900 all had one.
 _DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
-EXAMPLES = '"1931", "Mar 1921", "9 Aug 1868", "about 1842", "before 1871", ' \
-           '"after 1900" or "between 1840 and 1845"'
+_QUARTER_WORDS = {"quarter", "qtr", "qr"}
+
+EXAMPLES = '"1931", "Mar 1921", "Sep quarter 1870", "9 Aug 1868", ' \
+           '"about 1842", "before 1871", "after 1900" or ' \
+           '"between 1840 and 1845"'
 
 
 class DateError(ValueError):
@@ -53,13 +58,18 @@ class DateError(ValueError):
 
 @dataclass(frozen=True)
 class SimpleDate:
-    """A year, optionally narrowed to a month and then a day."""
+    """A year, optionally narrowed to a month and then a day, or instead to
+    a quarter: 1 for the Mar quarter (Jan to Mar) up to 4 for the Dec
+    quarter, as civil registration indexes give."""
 
     year: int
     month: int | None = None
     day: int | None = None
+    quarter: int | None = None
 
     def __str__(self):
+        if self.quarter is not None:
+            return f"{MONTH_NAMES[self.quarter * 3 - 1]} quarter {self.year}"
         parts = []
         if self.day is not None:
             parts.append(str(self.day))
@@ -70,8 +80,12 @@ class SimpleDate:
 
     @property
     def sort_key(self):
-        """YYYYMMDD, with 00 for an unknown month or day."""
-        return self.year * 10000 + (self.month or 0) * 100 + (self.day or 0)
+        """YYYYMMDD, with 00 for an unknown month or day. A quarter sorts
+        as its first month."""
+        month = self.month or 0
+        if self.quarter is not None:
+            month = self.quarter * 3 - 2
+        return self.year * 10000 + month * 100 + (self.day or 0)
 
 
 @dataclass(frozen=True)
@@ -143,6 +157,10 @@ def _parse_simple(words, original):
             raise DateError(f'"{original}": there is no month {month}.')
         return _checked(year, month, day, original)
 
+    quarter = _quarter(words, original)
+    if quarter:
+        return quarter
+
     if len(words) == 1:
         return SimpleDate(_year(words[0], original))
 
@@ -158,6 +176,27 @@ def _parse_simple(words, original):
                         _day(day, original), original)
 
     raise _unreadable(original)
+
+
+def _quarter(words, original):
+    """A quarter, as "sep quarter 1870", "q3 1870" or "1870 q3", or None."""
+    if len(words) == 3 and words[1] in _QUARTER_WORDS:
+        month = _month(words[0], original)
+        if month % 3:
+            raise DateError(
+                f'"{original}": quarters are named after the month they '
+                f'end with: Mar, Jun, Sep or Dec.')
+        return SimpleDate(_year(words[2], original), quarter=month // 3)
+    if len(words) == 2:
+        for q_word, year_word in (words, reversed(words)):
+            match = re.fullmatch(r"q(\d+)", q_word)
+            if match:
+                number = int(match.group(1))
+                if not 1 <= number <= 4:
+                    raise DateError(f'"{original}": there are only four '
+                                    f'quarters, Q1 to Q4.')
+                return SimpleDate(_year(year_word, original), quarter=number)
+    return None
 
 
 def _year(word, original):

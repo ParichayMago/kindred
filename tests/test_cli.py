@@ -759,6 +759,48 @@ class FindTest(KindredTestCase):
                       self.fails("show", "nobody"))
 
 
+class QuarterDateTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+
+    def test_quarter_is_shown_listed_and_sorted_as_its_year(self):
+        out = self.ok("add", "Ellen Whitehouse", "--birth-date", "Q3 1870",
+                      "--birth-place", "Tipton")
+        self.assertIn("  Born  Sep quarter 1870  Tipton\n", out)
+        self.ok("add", "Thomas Whitehouse", "--birth-date", "Aug 1870")
+        self.ok("add", "Sarah Whitehouse", "--birth-date", "Jun 1870")
+        self.ok("add", "Jane Whitehouse", "--birth-date", "1870")
+        self.assertEqual(self.ok("list"),
+                         "   Name               Born  Died\n"
+                         "4  Jane Whitehouse    1870\n"
+                         "3  Sarah Whitehouse   1870\n"
+                         "1  Ellen Whitehouse   1870\n"
+                         "2  Thomas Whitehouse  1870\n")
+
+    def test_quarter_in_edits_and_sources(self):
+        self.ok("add", "Ellen Whitehouse", "--birth-date",
+                "between Jul 1870 and Sep 1870")
+        out = self.ok("edit", "1", "--birth-date", "sep qtr 1870")
+        self.assertIn("Changed the birth date from between Jul 1870 and Sep "
+                      "1870 to Sep quarter 1870.", out)
+        self.ok("source", "add", "Birth index")
+        out = self.ok("cite", "1", "birth", "--source", "1",
+                      "--ref", "Dudley 6c 512", "--date", "1870 Q3",
+                      "--believe", "date")
+        self.assertIn("      Source 1  Sep quarter 1870 \u2713  Birth index, "
+                      "Dudley 6c 512\n", out)
+        self.assertIn("Ellen Whitehouse  Born  Sep quarter 1870",
+                      self.ok("source", "show", "1"))
+
+    def test_quarter_must_end_a_quarter(self):
+        self.assertIn("Mar, Jun, Sep or Dec",
+                      self.fails("add", "Ellen Whitehouse", "--birth-date",
+                                 "Aug quarter 1870"))
+
+
 class SourceTest(KindredTestCase):
 
     CENSUS_REF = "HO 107/2029 folio 112 page 14"

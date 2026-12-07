@@ -21,6 +21,26 @@ class ParseDateTest(unittest.TestCase):
         self.assertReads("march 1921", "Mar 1921")
         self.assertReads("Sept. 1921", "Sep 1921")
 
+    def test_quarter(self):
+        self.assertEqual(parse_date("Sep quarter 1870"),
+                         Date(SimpleDate(1870, quarter=3)))
+        for text in ("sep qtr 1870", "September Quarter 1870", "Sept. qtr 1870",
+                     "Q3 1870", "q3 1870", "1870 Q3"):
+            self.assertReads(text, "Sep quarter 1870")
+        self.assertReads("Q1 1871", "Mar quarter 1871")
+        self.assertReads("Jun qr 1871", "Jun quarter 1871")
+        self.assertReads("1871 q4", "Dec quarter 1871")
+        self.assertReads("about Sep quarter 1870", "about Sep quarter 1870")
+        self.assertReads("bet Q1 1870 and Q2 1871",
+                         "between Mar quarter 1870 and Jun quarter 1871")
+
+    def test_quarter_refusals(self):
+        self.assertRejected("Aug quarter 1870", "Mar, Jun, Sep or Dec")
+        self.assertRejected("Q5 1870", "only four quarters")
+        self.assertRejected("Q0 1870", "only four quarters")
+        self.assertRejected("Q3 70", "four digits")
+        self.assertRejected("Sep quarter", "not a date I can read")
+
     def test_full_date(self):
         self.assertEqual(parse_date("9 Aug 1868"),
                          Date(SimpleDate(1868, 8, 9)))
@@ -49,7 +69,8 @@ class ParseDateTest(unittest.TestCase):
                          "between Mar 1840 and 2 Jun 1840")
 
     def test_written_form_reads_back_the_same(self):
-        for text in ("1931", "Mar 1921", "9 Aug 1868", "about 1842",
+        for text in ("1931", "Mar 1921", "Sep quarter 1870", "9 Aug 1868",
+                     "about 1842",
                      "before 1871", "after 9 Aug 1868",
                      "between 1840 and 1845"):
             date = parse_date(text)
@@ -59,6 +80,10 @@ class ParseDateTest(unittest.TestCase):
         self.assertEqual(parse_date("9 Aug 1868").sort_key, 18680809)
         self.assertEqual(parse_date("Mar 1921").sort_key, 19210300)
         self.assertEqual(parse_date("about 1842").sort_key, 18420000)
+        # A quarter sorts as its first month: after the bare year, before
+        # anything later in the year.
+        self.assertEqual(parse_date("Sep quarter 1870").sort_key, 18700700)
+        self.assertEqual(parse_date("Q1 1870").sort_key, 18700100)
 
     def test_year_text(self):
         for text, expected in [
@@ -66,7 +91,9 @@ class ParseDateTest(unittest.TestCase):
                 ("about 1842", "abt 1842"), ("before Mar 1871", "bef 1871"),
                 ("after 1900", "aft 1900"),
                 ("between 1840 and 1845", "1840/1845"),
-                ("between Mar 1840 and Jun 1840", "1840")]:
+                ("between Mar 1840 and Jun 1840", "1840"),
+                ("Sep quarter 1870", "1870"),
+                ("before Q1 1871", "bef 1871")]:
             self.assertEqual(parse_date(text).year_text, expected, text)
 
     def test_leap_days(self):
