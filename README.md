@@ -229,6 +229,28 @@ says so. The ✓ on the other part stays:
     Changed the birth place from Sedgley, Staffordshire to Coseley, Staffordshire.
     The birth place no longer follows source 1 (1851 census of Sedgley), which gives Sedgley, Staffordshire.
 
+### Parents
+
+Cite a source for who someone's father and mother are, such as a baptism entry
+naming both parents, with `father`, `mother`, or `parents` for both recorded
+parents at once. Record the parents with `kindred parents` first:
+
+    kindred cite 24 parents --source 2 --ref "entry 312"
+
+The page shows each source under the parent it names:
+
+    Parents
+      Father  35  William Hadley  1815–1880
+          Source 2  All Saints baptism register, entry 312
+      Mother  36  Hannah Bate     b. 1818
+          Source 2  All Saints baptism register, entry 312
+
+A source for a parent has no date or place of its own, so `--date`, `--place`
+and `--believe` don't go with these. `--ref` and `--remove` work as they do
+for facts. A citation names one particular father or mother: replacing or
+removing that parent with `kindred parents` removes its citations too, and
+Kindred says which went.
+
 ### Marriages and sources used for many people
 
 A marriage is cited from either spouse, and its sources show on both their
@@ -241,7 +263,8 @@ which with `--spouse`:
 One source can be cited for any number of people. `kindred source list` shows
 every source with its number and how many facts it's cited for, and
 `kindred source show 1` shows every fact that rests on it, with what it gives
-and ✓ on what you believe it for:
+and ✓ on what you believe it for. A parent it names is shown as, say,
+`Father: William Hadley (35)`:
 
     1851 census of Sedgley
     Source 1
@@ -282,7 +305,8 @@ is never given to another source:
     kindred source edit 1 --title "1851 census, Sedgley"
     kindred source remove 4
 
-Take off a parent who shouldn't be there:
+Take off a parent who shouldn't be there. Any citations for that parent go
+too:
 
     kindred parents 9 --remove-father
 

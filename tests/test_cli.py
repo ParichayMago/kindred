@@ -1240,6 +1240,159 @@ class SourceTest(KindredTestCase):
             "No sources have been added yet.\n")
 
 
+class ParentSourceTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("William Hadley", "--birth-date", "about 1842"),     # 1
+                ("William Hadley", "--birth-date", "1815"),           # 2
+                ("Hannah Bate", "--birth-date", "1818"),              # 3
+                ("Joseph Hadley",),                                   # 4
+                ("Ann Hadley", "--birth-date", "1845")]:              # 5
+            self.ok("add", *argv)
+        self.ok("parents", "1", "--father", "2", "--mother", "3")
+        self.ok("source", "add", "All Saints baptism register")     # 1
+        self.ok("source", "add", "1851 census of Sedgley")          # 2
+
+    def test_cite_both_parents_and_see_them_under_parents(self):
+        out = self.ok("cite", "1", "parents", "--source", "1",
+                      "--ref", "entry 312")
+        self.ok("cite", "1", "father", "--source", "2", "--ref", "page 14")
+        self.assertEqual(out,
+                         "Cited source 1 (All Saints baptism register) for "
+                         "William Hadley (2) as father of William Hadley "
+                         "(1).\n"
+                         "Cited source 1 (All Saints baptism register) for "
+                         "Hannah Bate (3) as mother of William Hadley (1).\n"
+                         "\n"
+                         "William Hadley\n"
+                         "Person 1\n"
+                         "\n"
+                         "  Born  about 1842\n"
+                         "\n"
+                         "Parents\n"
+                         "  Father  2  William Hadley  b. 1815\n"
+                         "      Source 1  All Saints baptism register, "
+                         "entry 312\n"
+                         "  Mother  3  Hannah Bate     b. 1818\n"
+                         "      Source 1  All Saints baptism register, "
+                         "entry 312\n")
+        self.assertIn("Parents\n"
+                      "  Father  2  William Hadley  b. 1815\n"
+                      "      Source 1  All Saints baptism register, "
+                      "entry 312\n"
+                      "      Source 2  1851 census of Sedgley, page 14\n"
+                      "  Mother  3  Hannah Bate     b. 1818\n",
+                      self.ok("show", "1"))
+
+    def test_parents_cites_whichever_are_recorded(self):
+        self.ok("parents", "5", "--mother", "3")
+        out = self.ok("cite", "5", "parents", "--source", "1")
+        self.assertTrue(out.startswith(
+            "Cited source 1 (All Saints baptism register) for Hannah Bate "
+            "(3) as mother of Ann Hadley (5).\n\n"))
+        self.assertIn("  Mother  3  Hannah Bate  b. 1818\n"
+                      "      Source 1  All Saints baptism register\n", out)
+
+    def test_citing_twice_changes_nothing(self):
+        self.ok("cite", "1", "mother", "--source", "1", "--ref", "entry 312")
+        out = self.ok("cite", "1", "mother", "--source", "1")
+        self.assertTrue(out.startswith(
+            "Nothing changed: source 1 (All Saints baptism register) was "
+            "already cited for Hannah Bate (3) as mother of William Hadley "
+            "(1).\n"))
+        self.assertEqual(out.count("Source 1"), 1)
+
+    def test_refusals(self):
+        for argv, message in [
+                (("4", "parents", "--source", "1"),
+                 "No father or mother is recorded for Joseph Hadley (4). "
+                 "Record them first, e.g. kindred parents 4 --father NUMBER "
+                 "--mother NUMBER."),
+                (("4", "father", "--source", "1"),
+                 "No father is recorded for Joseph Hadley (4). Record one "
+                 "first, e.g. kindred parents 4 --father NUMBER."),
+                (("1", "parents", "--source", "1", "--date", "1842"),
+                 "--date, --place, --clear and --believe go with a birth, "
+                 "baptism, marriage, death or burial, not with parents."),
+                (("1", "father", "--source", "1", "--believe", "date"),
+                 "not with parents"),
+                (("1", "father", "--source", "1", "--spouse", "3"),
+                 "--spouse only goes with a marriage."),
+                (("1", "father", "--source", "9"), "There is no source 9."),
+                (("1", "father", "--source", "1", "--remove"),
+                 "Source 1 isn't cited for William Hadley (2) as father of "
+                 "William Hadley (1)."),
+                (("1", "parents", "--source", "1", "--remove"),
+                 "Source 1 isn't cited for William Hadley (2) as father or "
+                 "Hannah Bate (3) as mother of William Hadley (1).")]:
+            with self.subTest(argv):
+                self.assertIn(message, self.fails("cite", *argv))
+
+    def test_removing_a_parent_citation(self):
+        self.ok("cite", "1", "parents", "--source", "1", "--ref", "entry 312")
+        self.ok("cite", "1", "mother", "--source", "2")
+        out = self.ok("cite", "1", "parents", "--source", "1", "--remove")
+        self.assertTrue(out.startswith(
+            "Removed the citation of source 1 (All Saints baptism register) "
+            "for William Hadley (2) as father of William Hadley (1).\n"
+            "Removed the citation of source 1 (All Saints baptism register) "
+            "for Hannah Bate (3) as mother of William Hadley (1).\n\n"))
+        self.assertNotIn("Source 1", out)
+        self.assertIn("      Source 2  1851 census of Sedgley\n", out)
+
+    def test_replacing_or_removing_a_parent_takes_its_citations(self):
+        self.ok("cite", "1", "parents", "--source", "1", "--ref", "entry 312")
+        out = self.ok("parents", "1", "--father", "4")
+        self.assertTrue(out.startswith(
+            "Replaced father William Hadley (2) with Joseph Hadley (4).\n"
+            "Removed the citation of source 1 for William Hadley (2) as "
+            "father: All Saints baptism register, entry 312.\n\n"))
+        self.assertIn("  Father  4  Joseph Hadley\n"
+                      "  Mother  3  Hannah Bate    b. 1818\n"
+                      "      Source 1", out)
+        out = self.ok("parents", "1", "--remove-mother")
+        self.assertTrue(out.startswith(
+            "Removed mother Hannah Bate (3).\n"
+            "Removed the citation of source 1 for Hannah Bate (3) as "
+            "mother: All Saints baptism register, entry 312.\n\n"))
+        self.assertIn("Not cited for anything yet.",
+                      self.ok("source", "show", "1"))
+
+    def test_removing_a_parent_person_takes_the_citations(self):
+        self.ok("cite", "1", "parents", "--source", "1")
+        self.ok("remove", "2", "--yes")
+        page = self.ok("show", "1")
+        self.assertNotIn("Father", page)
+        self.assertIn("  Mother  3  Hannah Bate  b. 1818\n"
+                      "      Source 1", page)
+        self.ok("remove", "1", "--yes")
+        self.assertIn("Not cited for anything yet.",
+                      self.ok("source", "show", "1"))
+
+    def test_source_page_and_list_include_parents(self):
+        self.ok("cite", "1", "parents", "--source", "1", "--ref", "entry 312")
+        self.ok("cite", "1", "birth", "--source", "1", "--ref", "entry 312",
+                "--date", "6 Mar 1842")
+        self.assertEqual(self.ok("source", "show", "1"),
+                         "All Saints baptism register\n"
+                         "Source 1\n"
+                         "\n"
+                         "  1  William Hadley  Born                        "
+                         "6 Mar 1842  entry 312\n"
+                         "  1  William Hadley  Father: William Hadley (2)  "
+                         "            entry 312\n"
+                         "  1  William Hadley  Mother: Hannah Bate (3)     "
+                         "            entry 312\n")
+        self.assertIn("1  All Saints baptism register      3\n",
+                      self.ok("source", "list"))
+        self.ok("source", "remove", "1", "--yes")
+        self.assertNotIn("Source", self.ok("show", "1"))
+
+
 class UpgradeTest(KindredTestCase):
 
     def test_first_format_database_is_upgraded_and_kept(self):
@@ -1262,6 +1415,10 @@ class UpgradeTest(KindredTestCase):
         self.assertIn("  Born          Mar 1845\n"
                       "      Source 1            1851 census of Sedgley",
                       self.ok("cite", "--db", self.db, "1", "birth",
+                              "--source", "1"))
+        self.assertIn("  Mother  2  Mary Ann Round\n"
+                      "      Source 1  1851 census of Sedgley\n",
+                      self.ok("cite", "--db", self.db, "1", "mother",
                               "--source", "1"))
         conn = sqlite3.connect(self.db)
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],

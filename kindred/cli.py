@@ -185,14 +185,18 @@ def _parser():
                     "Running it again for a source already cited for the "
                     "fact changes the date or place given.",
         epilog=f"Dates can be written like {EXAMPLES}. Examples: kindred "
+               f"cite 24 parents --source 3 --ref \"entry 312\"; kindred "
                f"cite 14 birth --source 1 --ref \"HO 107/2029 folio 112 page "
                f"14\" --date \"about 1842\" --place Sedgley; kindred cite 14 "
                f"birth --source 4 --believe date; kindred cite 24 marriage "
                f"--spouse 25 --source 3 --ref \"entry 41\"; kindred cite 14 "
                f"birth --source 1 --remove")
     cite.add_argument("id", type=int, help="the person's number")
-    cite.add_argument("fact", choices=db.FACT_KINDS, metavar="FACT",
-                      help="birth, baptism, marriage, death or burial")
+    cite.add_argument("fact", choices=db.FACT_KINDS + tuple(_PARENT_FACTS),
+                      metavar="FACT",
+                      help="birth, baptism, marriage, death or burial; or "
+                           "father, mother or parents (both) for who the "
+                           "person's parents are")
     cite.add_argument("--source", type=int, metavar="NUMBER", required=True,
                       help="the source's number (see kindred source list)")
     cite.add_argument("--ref", metavar="TEXT",
@@ -386,7 +390,11 @@ def _words(text):
     return words
 
 
-_KIND_ORDER = ("birth", "baptism", "marriage", "death", "burial")
+_KIND_ORDER = ("birth", "baptism", "father", "mother", "marriage", "death",
+               "burial")
+
+_PARENT_FACTS = {"father": ("father",), "mother": ("mother",),
+                 "parents": db.ROLES}
 
 
 def _find_place(conn, text, out):
@@ -505,7 +513,7 @@ def _parents(args, out):
         raise UsageError("Give --father NUMBER, --mother NUMBER or both, or "
                          "--remove-father or --remove-mother.")
     conn = db.open_existing(_db_path(args))
-    replaced = db.set_parents(conn, args.id, given, remove)
+    replaced, dropped = db.set_parents(conn, args.id, given, remove)
     person = db.get_person(conn, args.id)
     conn.close()
     for role, previous in replaced.items():
@@ -514,6 +522,9 @@ def _parents(args, out):
         else:
             print(f"Replaced {role} {previous} with {person.parents[role]}.",
                   file=out)
+        for _, _, citation in (d for d in dropped if d[0] == role):
+            print(_change(f"citation of source {citation.source_id} for "
+                          f"{previous} as {role}", citation, None), file=out)
     if replaced:
         print(file=out)
     _print_page(person, out)
@@ -671,9 +682,10 @@ def _print_source(source, out):
     found = sorted(source.citations, key=lambda row: (
         _family_order(row[0]), _KIND_ORDER.index(row[1]),
         row[2].reference or ""))
-    rows = [(str(person.id), person.name, labels[kind])
+    rows = [(str(person.id), person.name,
+             f"{kind.capitalize()}: {parent}" if parent else labels[kind])
             + _given(citation) + (citation.reference or "",)
-            for person, kind, citation in found]
+            for person, kind, citation, parent in found]
     _print_table(_without_empty(rows, (3, 4)), out, right_aligned={0})
 
 
@@ -687,6 +699,11 @@ def _given(citation):
 def _cite(args, out):
     if args.spouse is not None and args.fact != "marriage":
         raise UsageError("--spouse only goes with a marriage.")
+    if args.fact in _PARENT_FACTS and (args.date or args.place or args.clear
+                                       or args.believe):
+        raise UsageError("--date, --place, --clear and --believe go with a "
+                         "birth, baptism, marriage, death or burial, not "
+                         "with parents.")
     if None in args.believe:
         raise UsageError(f"Say what you believe source {args.source} for: "
                          f"--believe date, --believe place, or both.")
@@ -710,7 +727,9 @@ def _cite(args, out):
 
     conn = db.open_existing(_db_path(args))
     try:
-        if args.remove:
+        if args.fact in _PARENT_FACTS:
+            lines = _cite_parents(conn, args, reference)
+        elif args.remove:
             source, fact, removed, believed = db.uncite(
                 conn, args.id, args.fact, args.source, reference, args.spouse)
             citations = "citation" if removed == 1 else f"{removed} citations"
@@ -733,6 +752,23 @@ def _cite(args, out):
         print(line, file=out)
     print(file=out)
     _print_page(person, out)
+
+
+def _cite_parents(conn, args, reference):
+    roles = _PARENT_FACTS[args.fact]
+    if args.remove:
+        source, child, removed = db.uncite_parents(
+            conn, args.id, roles, args.source, reference)
+        return [f"Removed the "
+                f"{'citation' if count == 1 else f'{count} citations'} of "
+                f"{source} for {parent} as {role} of {child}."
+                for role, parent, count in removed]
+    source, child, cited = db.cite_parents(conn, args.id, roles, args.source,
+                                           reference)
+    return [f"Cited {source} for {parent} as {role} of {child}." if added
+            else f"Nothing changed: {source} was already cited for {parent} "
+                 f"as {role} of {child}."
+            for role, parent, added in cited]
 
 
 def _cite_lines(result):
@@ -816,9 +852,16 @@ def _print_page(person, out):
 
     if person.parents:
         print("\nParents", file=out)
-        _print_table([(role.capitalize(), str(p.id), p.name, _lifespan(p))
-                      for role, p in person.parents.items()],
-                     out, right_aligned={1})
+        lines = _table_lines([(role.capitalize(), str(p.id), p.name,
+                               _lifespan(p))
+                              for role, p in person.parents.items()],
+                             right_aligned={1})
+        for line, role in zip(lines, person.parents):
+            print(line, file=out)
+            citations = person.parent_citations.get(role)
+            if citations:
+                _print_table([(f"Source {c.source_id}", str(c))
+                              for c in citations], out, indent="      ")
     _print_families(person, out)
 
 
@@ -918,8 +961,15 @@ def _without_empty(rows, columns):
 
 
 def _print_table(rows, out, right_aligned=(), indent="  "):
+    for line in _table_lines(rows, right_aligned, indent):
+        print(line, file=out)
+
+
+def _table_lines(rows, right_aligned=(), indent="  "):
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    lines = []
     for row in rows:
         cells = [cell.rjust(width) if i in right_aligned else cell.ljust(width)
                  for i, (cell, width) in enumerate(zip(row, widths))]
-        print((indent + "  ".join(cells)).rstrip(), file=out)
+        lines.append((indent + "  ".join(cells)).rstrip())
+    return lines

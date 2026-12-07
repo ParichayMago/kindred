@@ -110,6 +110,26 @@ _UPGRADES = [
     CREATE UNIQUE INDEX citation_believed_place_marriage
         ON citation(marriage_id) WHERE believed_place AND marriage_id IS NOT NULL;
     """,
+    # Citations for who a person's father and mother are. Each rests on one
+    # link, so it goes when that parent is replaced or removed.
+    """
+    CREATE UNIQUE INDEX parent_link ON parent(child_id, role, parent_id);
+
+    CREATE TABLE parent_citation (
+        id        INTEGER PRIMARY KEY,
+        source_id INTEGER NOT NULL REFERENCES source(id) ON DELETE CASCADE,
+        child_id  INTEGER NOT NULL,
+        role      TEXT NOT NULL,
+        parent_id INTEGER NOT NULL,
+        reference TEXT,
+        FOREIGN KEY (child_id, role, parent_id)
+            REFERENCES parent(child_id, role, parent_id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX parent_citation_link
+        ON parent_citation(child_id, role, parent_id);
+    CREATE INDEX parent_citation_source ON parent_citation(source_id);
+    """,
 ]
 
 SCHEMA_VERSION = 1 + len(_UPGRADES)
@@ -166,8 +186,9 @@ class Marriage:
 class Source:
     id: int
     title: str
-    # (person, fact kind, citation) for each fact resting on the source;
-    # a marriage appears once for each spouse.
+    # (person, fact kind, citation, the parent or None) for each fact resting
+    # on the source, where the kind of a parent is "father" or "mother"; a
+    # marriage appears once for each spouse.
     citations: list = field(default_factory=list)
 
     def __str__(self):
@@ -180,6 +201,9 @@ class Person:
     name: str
     events: list[Event] = field(default_factory=list)
     parents: dict[str, "Person"] = field(default_factory=dict, repr=False)
+    # {role: citations for who that parent is}, loaded with the parents
+    parent_citations: dict[str, list[Citation]] = field(
+        default_factory=dict, repr=False)
     children: list["Person"] = field(default_factory=list, repr=False)
     marriages: list[Marriage] = field(default_factory=list, repr=False)
 
@@ -373,6 +397,14 @@ def get_person(conn, person_id):
 
     person.parents = {role: people[parent_ids[role]]
                       for role in ROLES if role in parent_ids}
+    person.parent_citations = {role: [] for role in person.parents}
+    for role, *citation in conn.execute(
+            "SELECT parent_citation.role, source.id, source.title,"
+            " parent_citation.reference FROM parent_citation"
+            " JOIN source ON source.id = parent_citation.source_id"
+            " WHERE parent_citation.child_id = ? ORDER BY parent_citation.id",
+            (person_id,)):
+        person.parent_citations[role].append(Citation(*citation))
     person.children = [people[i] for i in child_ids]
     for child_id, role, parent_id in childrens_parents:
         people[child_id].parents[role] = people[parent_id]
@@ -439,12 +471,14 @@ def set_parents(conn, child_id, parents, remove=()):
 
     Either role can be left out, and the roles in remove are taken off.
     Returns {role: previous parent} for each role that already had a
-    different parent recorded, which is replaced or removed. Nothing is
-    changed if any of it would be impossible.
+    different parent recorded, which is replaced or removed, and
+    (role, previous parent, citation) for each citation that goes with them.
+    Nothing is changed if any of it would be impossible.
     """
     with conn:
         child = _require(conn, child_id)
         replaced = {}
+        dropped = []
         for role in remove:
             row = conn.execute(
                 "SELECT parent_id FROM parent WHERE child_id = ? AND role = ?",
@@ -452,6 +486,8 @@ def set_parents(conn, child_id, parents, remove=()):
             if row is None:
                 raise DatabaseError(f"{child} has no {role} recorded.")
             replaced[role] = _require(conn, row[0])
+            dropped += [(role, replaced[role], citation) for citation
+                        in _drop_parent_citations(conn, child.id, role)]
             conn.execute(
                 "DELETE FROM parent WHERE child_id = ? AND role = ?",
                 (child.id, role))
@@ -473,6 +509,8 @@ def set_parents(conn, child_id, parents, remove=()):
                 continue
             if previous is not None:
                 replaced[role] = _require(conn, previous)
+                dropped += [(role, replaced[role], citation) for citation
+                            in _drop_parent_citations(conn, child.id, role)]
             conn.execute(
                 "INSERT INTO parent (child_id, role, parent_id) VALUES (?, ?, ?)"
                 " ON CONFLICT (child_id, role)"
@@ -483,7 +521,20 @@ def set_parents(conn, child_id, parents, remove=()):
         # entered the wrong way round works in one go. Raising rolls back.
         for role, parent in given.items():
             _check_parent(conn, child, role, parent)
-        return replaced
+        return replaced, dropped
+
+
+def _drop_parent_citations(conn, child_id, role):
+    """Remove the citations for a child's father or mother, returning them."""
+    citations = [Citation(*row) for row in conn.execute(
+        "SELECT source.id, source.title, parent_citation.reference"
+        " FROM parent_citation"
+        " JOIN source ON source.id = parent_citation.source_id"
+        " WHERE child_id = ? AND role = ? ORDER BY parent_citation.id",
+        (child_id, role))]
+    conn.execute("DELETE FROM parent_citation WHERE child_id = ? AND role = ?",
+                 (child_id, role))
+    return citations
 
 
 def _check_parent(conn, child, role, parent):
@@ -668,7 +719,7 @@ def get_source(conn, source_id):
         return None
     source = Source(*row)
     details = ("citation.reference, citation.date, citation.place,"
-               " citation.believed_date, citation.believed_place")
+               " citation.believed_date, citation.believed_place, NULL")
     found = conn.execute(
         f"SELECT event.person_id, event.kind, {details}"
         f" FROM citation JOIN event ON event.id = citation.event_id"
@@ -678,11 +729,17 @@ def get_source(conn, source_id):
         f" FROM citation JOIN marriage ON marriage.id = citation.marriage_id"
         f" JOIN person AS spouse"
         f"   ON spouse.id IN (marriage.husband_id, marriage.wife_id)"
-        f" WHERE citation.source_id = ?",
-        (source.id, source.id)).fetchall()
-    people = _load(conn, list({row[0] for row in found}))
+        f" WHERE citation.source_id = ?"
+        f" UNION ALL"
+        f" SELECT child_id, role, reference, NULL, NULL, 0, 0, parent_id"
+        f" FROM parent_citation WHERE source_id = ?",
+        (source.id, source.id, source.id)).fetchall()
+    people = _load(conn, list({row[0] for row in found}
+                              | {row[-1] for row in found if row[-1]}))
     source.citations = [
-        (people[person_id], kind, _citation(source.id, source.title, *rest))
+        (people[person_id], kind,
+         _citation(source.id, source.title, *rest[:-1]),
+         people[rest[-1]] if rest[-1] else None)
         for person_id, kind, *rest in found]
     return source
 
@@ -691,10 +748,11 @@ def list_sources(conn):
     """Every source, as (source, number of citations), in the order added."""
     return [(Source(source_id, title), count)
             for source_id, title, count in conn.execute(
-                "SELECT source.id, source.title, count(citation.id)"
-                " FROM source LEFT JOIN citation"
-                "   ON citation.source_id = source.id"
-                " GROUP BY source.id ORDER BY source.id")]
+                "SELECT id, title,"
+                " (SELECT count(*) FROM citation WHERE source_id = source.id)"
+                " + (SELECT count(*) FROM parent_citation"
+                "    WHERE source_id = source.id)"
+                " FROM source ORDER BY id")]
 
 
 @dataclass
@@ -884,6 +942,84 @@ def uncite(conn, person_id, kind, source_id, reference=None, spouse_id=None):
         conn.execute(f"DELETE FROM citation {where}", params)
         believed = [part for part, flag in zip(PARTS, flags) if flag]
         return source, fact.description, removed, believed
+
+
+def cite_parents(conn, child_id, roles, source_id, reference=None):
+    """Rest who a person's father, mother or both are on a source.
+
+    roles holds "father", "mother" or both; with both, whichever of them are
+    recorded are cited. Without a reference, a parent already cited from the
+    source isn't cited again. Returns the source and (role, parent, False if
+    that citation was already recorded) for each parent.
+    """
+    with conn:
+        source = _require_source(conn, source_id)
+        child, parents = _recorded_parents(conn, child_id, roles)
+        cited = []
+        for role, parent in parents.items():
+            query = ("SELECT 1 FROM parent_citation WHERE source_id = ?"
+                     " AND child_id = ? AND role = ?")
+            params = [source.id, child.id, role]
+            if reference is not None:
+                query += " AND reference = ?"
+                params.append(reference)
+            if conn.execute(query, params).fetchone():
+                cited.append((role, parent, False))
+                continue
+            conn.execute(
+                "INSERT INTO parent_citation (source_id, child_id, role,"
+                " parent_id, reference) VALUES (?, ?, ?, ?, ?)",
+                (source.id, child.id, role, parent.id, reference))
+            cited.append((role, parent, True))
+        return source, child, cited
+
+
+def uncite_parents(conn, child_id, roles, source_id, reference=None):
+    """Take a source off who a person's father, mother or both are: only the
+    citations with the reference given, or with no reference given, every
+    citation of that source. Returns the source, the child and (role,
+    parent, number removed) for each parent it was cited for."""
+    with conn:
+        source = _require_source(conn, source_id)
+        child, parents = _recorded_parents(conn, child_id, roles)
+        removed = []
+        for role, parent in parents.items():
+            query = ("DELETE FROM parent_citation WHERE source_id = ?"
+                     " AND child_id = ? AND role = ?")
+            params = [source.id, child.id, role]
+            if reference is not None:
+                query += " AND reference = ?"
+                params.append(reference)
+            count = conn.execute(query, params).rowcount
+            if count:
+                removed.append((role, parent, count))
+        if not removed:
+            with_reference = (f" with the reference {reference}"
+                              if reference is not None else "")
+            who = " or ".join(f"{p} as {r}" for r, p in parents.items())
+            raise DatabaseError(
+                f"Source {source.id} isn't cited{with_reference} for {who} "
+                f"of {child}.")
+        return source, child, removed
+
+
+def _recorded_parents(conn, child_id, roles):
+    child = _require(conn, child_id)
+    recorded = dict(conn.execute(
+        "SELECT role, parent_id FROM parent WHERE child_id = ?", (child.id,)))
+    parents = {role: _require(conn, recorded[role])
+               for role in ROLES if role in roles and role in recorded}
+    if not parents:
+        if len(roles) > 1:
+            raise DatabaseError(
+                f"No father or mother is recorded for {child}. Record them "
+                f"first, e.g. kindred parents {child.id} --father NUMBER "
+                f"--mother NUMBER.")
+        role = next(iter(roles))
+        raise DatabaseError(
+            f"No {role} is recorded for {child}. Record one first, e.g. "
+            f"kindred parents {child.id} --{role} NUMBER.")
+    return child, parents
 
 
 @dataclass
