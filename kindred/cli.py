@@ -90,10 +90,11 @@ def _parser():
                     "number or name, as with show.",
         epilog="Examples: kindred ancestors 1; "
                "kindred ancestors helen hadley; "
-               "kindred ancestors 1 --pdf helen.pdf")
+               "kindred ancestors 1 --generations 4 --pdf helen.pdf")
     ancestors.add_argument(
         "who", nargs="+", metavar="NUMBER or NAME",
         help="the person's number, or all or part of their name")
+    _add_generations_option(ancestors, "back to their great-grandparents")
     _add_pdf_option(ancestors)
     ancestors.set_defaults(run=_ancestors)
 
@@ -110,10 +111,12 @@ def _parser():
                     "Choose the person by number or name, as with show.",
         epilog="Examples: kindred descendants 35; "
                "kindred descendants william hadley; "
-               "kindred descendants 35 --pdf william.pdf")
+               "kindred descendants 35 --generations 4 --pdf william.pdf")
     descendants.add_argument(
         "who", nargs="+", metavar="NUMBER or NAME",
         help="the person's number, or all or part of their name")
+    _add_generations_option(descendants,
+                            "down to their great-grandchildren")
     _add_pdf_option(descendants)
     descendants.set_defaults(run=_descendants)
 
@@ -315,6 +318,26 @@ def _parser():
     return parser
 
 
+def _add_generations_option(parser, four):
+    parser.add_argument(
+        "--generations", type=int, metavar="N",
+        help=f"show only N generations, counting the person as the first, "
+             f"so 4 goes {four}; anyone whose line carries on past the last "
+             f"is marked")
+
+
+def _generations(args):
+    """The number of generations asked for, or None for all."""
+    if args.generations is not None and args.generations < 2:
+        raise UsageError("Give at least 2 generations: the person and their "
+                         "parents or children.")
+    return args.generations
+
+
+def _titled(title, generations):
+    return f"{title}, {generations} generations" if generations else title
+
+
 def _add_pdf_option(parser):
     parser.add_argument(
         "--pdf", metavar="FILE",
@@ -458,6 +481,7 @@ def _chosen_person(conn, who, command, out):
 
 
 def _ancestors(args, out):
+    generations = _generations(args)
     conn = db.open_existing(_db_path(args))
     try:
         person_id = _chosen_person(conn, args.who, "ancestors", out)
@@ -469,8 +493,9 @@ def _ancestors(args, out):
     if not person.parents:
         _nothing_to_show(f"No parents are recorded for {person}", args, out)
         return
-    lines, _ = _chart(person, set())
-    _show_chart(f"Ancestors of {person}", lines, args, out)
+    lines, _ = _chart(person, {}, generations)
+    _show_chart(_titled(f"Ancestors of {person}", generations), lines, args,
+                out)
 
 
 def _nothing_to_show(reason, args, out):
@@ -495,35 +520,46 @@ def _show_chart(title, lines, args, out, outline=False):
     except (pdf.PdfError, OSError) as e:
         raise UsageError(str(e)) from None
     pages = "1 page" if count == 1 else f"{count} pages"
-    print(f"Saved the {title[0].lower()}{title[1:]} to {path} ({pages}).",
-          file=out)
+    what = title[0].lower() + title[1:]
+    if what.endswith(" generations"):
+        what += ","
+    print(f"Saved the {what} to {path} ({pages}).", file=out)
 
 
 def _today():
     return datetime.date.today()
 
 
-def _chart(person, shown):
+def _chart(person, shown, generations=None):
     """The lines of a chart of a person and their ancestors, with the father's
     side above them and the mother's below, and which line is the person's.
+    With generations, it stops after that many, counting the person as the
+    first, and marks those whose parents are left out.
 
     Someone already in the chart by another line is shown again, but their
-    ancestors aren't repeated.
+    ancestors aren't repeated. shown has, for each person whose ancestors are
+    in the chart, how many generations were shown from them.
     """
     label = _named(person)
-    if person.id in shown or not person.parents:
-        if person.parents:
-            label += "  (ancestors shown above)"
+    if not person.parents:
         return [label], 0
-    shown.add(person.id)
-    above = _chart_branch(person, "father", shown,
+    depth = generations or float("inf")
+    if shown.get(person.id, 0) >= depth:
+        return [f"{label}  (ancestors shown above)"], 0
+    if generations == 1:
+        roles = [role for role in db.ROLES if role in person.parents]
+        left_out = roles[0] if len(roles) == 1 else "parents"
+        return [f"{label}  ({left_out} not shown)"], 0
+    shown[person.id] = depth
+    parents = generations - 1 if generations else None
+    above = _chart_branch(person, "father", shown, parents,
                           ("    ", "\u250c\u2500\u2500 ", "\u2502   "))
-    below = _chart_branch(person, "mother", shown,
+    below = _chart_branch(person, "mother", shown, parents,
                           ("\u2502   ", "\u2514\u2500\u2500 ", "    "))
     return above + [label] + below, len(above)
 
 
-def _chart_branch(person, role, shown, prefixes):
+def _chart_branch(person, role, shown, generations, prefixes):
     """The chart of one parent's side, joined to the person by a line: the
     prefixes go before the lines above the parent's, the parent's own line,
     and the lines below it."""
@@ -531,13 +567,14 @@ def _chart_branch(person, role, shown, prefixes):
     if parent is None:
         lines, at = [f"{role.capitalize()} not recorded"], 0
     else:
-        lines, at = _chart(parent, shown)
+        lines, at = _chart(parent, shown, generations)
     before, here, after = prefixes
     return [(before if i < at else here if i == at else after) + line
             for i, line in enumerate(lines)]
 
 
 def _descendants(args, out):
+    generations = _generations(args)
     conn = db.open_existing(_db_path(args))
     try:
         person_id = _chosen_person(conn, args.who, "descendants", out)
@@ -549,14 +586,17 @@ def _descendants(args, out):
     if not person.children:
         _nothing_to_show(f"No children are recorded for {person}", args, out)
         return
-    _show_chart(f"Descendants of {person}", _descendant_lines(
-        person, 1, "", {}), args, out, outline=True)
+    _show_chart(_titled(f"Descendants of {person}", generations),
+                _descendant_lines(person, 1, "", {}, generations), args, out,
+                outline=True)
 
 
-def _descendant_lines(person, generation, indent, set_out):
+def _descendant_lines(person, generation, indent, set_out, last=None):
     """The lines setting out a person and their descendants: the person,
     then each husband, wife or other parent of their children, with the
-    children they had together beneath, and theirs beneath them.
+    children they had together beneath, and theirs beneath them. With last,
+    the generations stop there, and the children left out are counted beside
+    their other parent.
 
     set_out has each couple whose children are already set out, with the
     person and generation they were set out under, so that a couple who both
@@ -566,27 +606,33 @@ def _descendant_lines(person, generation, indent, set_out):
     for family in _families(person):
         partner = family.partner
         if partner is None:
-            lines.append(f"{indent}  + {family.partner_role.capitalize()} "
-                         f"not recorded")
+            line = (f"{indent}  + {family.partner_role.capitalize()} not "
+                    f"recorded")
         elif family.marriage:
             date = family.marriage.date
             married = f"m. {date.year_text}" if date else \
                 "m. date not recorded"
-            lines.append(f"{indent}  + {_named(partner)}  {married}")
+            line = f"{indent}  + {_named(partner)}  {married}"
         else:
-            lines.append(f"{indent}  + {_named(partner)}  no marriage "
-                         f"recorded")
+            line = f"{indent}  + {_named(partner)}  no marriage recorded"
         couple = frozenset((person.id, partner.id)) if partner else None
         if couple in set_out and family.children:
             first, first_generation = set_out[couple]
-            lines.append(f"{indent}    Their children are set out above, "
-                         f"under {first}, generation {first_generation}.")
+            lines += [line, f"{indent}    Their children are set out above, "
+                            f"under {first}, generation {first_generation}."]
             continue
+        if family.children and last is not None and generation >= last:
+            count = len(family.children)
+            lines.append(f"{line}  ({count} "
+                         f"{'child' if count == 1 else 'children'} not "
+                         f"shown)")
+            continue
+        lines.append(line)
         if couple:
             set_out[couple] = (person, generation)
         for child in sorted(family.children, key=_oldest_first):
             lines += _descendant_lines(child, generation + 1, indent + "    ",
-                                       set_out)
+                                       set_out, last)
     return lines
 
 

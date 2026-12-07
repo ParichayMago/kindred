@@ -338,6 +338,45 @@ class AncestorsTest(KindredTestCase):
             "└── Edith Annie Parkes (3)  1901–1975\n"
             "    └── Mary Round (10)  (ancestors shown above)\n")
 
+    def test_only_so_many_generations(self):
+        self.assertEqual(
+            self.ok("ancestors", "1", "--generations", "2"),
+            "\u250c\u2500\u2500 Arthur Hadley (2)  abt 1898\u20131962  "
+            "(parents not shown)\n"
+            "Helen Margaret Hadley (1)  b. 1931\n"
+            "\u2514\u2500\u2500 Edith Annie Parkes (3)  1901\u20131975  "
+            "(father not shown)\n")
+        self.assertEqual(
+            self.ok("ancestors", "1", "--generations", "3"),
+            "    \u250c\u2500\u2500 William Hadley (4)  1871\u20131930\n"
+            "\u250c\u2500\u2500 Arthur Hadley (2)  abt 1898\u20131962\n"
+            "\u2502   \u2514\u2500\u2500 Lucy Bate (5)  bap 1873  "
+            "(mother not shown)\n"
+            "Helen Margaret Hadley (1)  b. 1931\n"
+            "\u2502   \u250c\u2500\u2500 Thomas Parkes (6)  b. 1870\n"
+            "\u2514\u2500\u2500 Edith Annie Parkes (3)  1901\u20131975\n"
+            "    \u2514\u2500\u2500 Mother not recorded\n")
+        self.assertEqual(self.ok("ancestors", "1", "--generations", "4"),
+                         self.ok("ancestors", "1"))
+        for too_few in ("1", "0"):
+            self.assertIn("at least 2 generations", self.fails(
+                "ancestors", "1", "--generations", too_few))
+
+    def test_ancestors_cut_short_on_one_line_are_shown_on_another(self):
+        for name in ("John Round", "Ann Hill", "Mary Round"):  # 8, 9, 10
+            self.ok("add", name)
+        self.ok("parents", "10", "--father", "8", "--mother", "9")
+        self.ok("parents", "4", "--mother", "10")
+        self.ok("parents", "3", "--mother", "10")
+        out = self.ok("ancestors", "1", "--generations", "4")
+        self.assertIn("    \u2502   \u2514\u2500\u2500 Mary Round (10)  "
+                      "(parents not shown)\n", out)
+        self.assertTrue(out.endswith(
+            "\u2514\u2500\u2500 Edith Annie Parkes (3)  1901\u20131975\n"
+            "    \u2502   \u250c\u2500\u2500 John Round (8)\n"
+            "    \u2514\u2500\u2500 Mary Round (10)\n"
+            "        \u2514\u2500\u2500 Ann Hill (9)\n"))
+
 
 class DescendantsTest(KindredTestCase):
 
@@ -437,6 +476,42 @@ class DescendantsTest(KindredTestCase):
 
     def test_unknown_person(self):
         self.assertIn("no person 99", self.fails("descendants", "99"))
+
+    def test_only_so_many_generations(self):
+        self.assertEqual(
+            self.ok("descendants", "1", "--generations", "2"),
+            "1 William Hadley (1)  1815\u20131880\n"
+            "  + Hannah Bate (2)  b. 1818  m. 1840\n"
+            "    2 William Hadley (3)  abt 1842\u20131900\n"
+            "      + Mary Ann Round (4)  1840\u20131870  m. 1863  "
+            "(1 child not shown)\n"
+            "      + Emma Bate (6)  b. 1840  m. 1874  (1 child not shown)\n"
+            "    2 Sarah Hadley (8)  b. 1845\n"
+            "      + Joseph Whitehouse (9)  b. 1843  m. abt 1870  "
+            "(1 child not shown)\n")
+        out = self.ok("descendants", "1", "--generations", "4")
+        self.assertIn("              + Edith Parkes (13)  m. date not "
+                      "recorded\n"
+                      "              + Mother not recorded  "
+                      "(1 child not shown)\n", out)
+        self.assertNotIn("Jane Hadley", out)
+        self.assertIn("Their children are set out above", out)
+        self.assertEqual(self.ok("descendants", "1", "--generations", "5"),
+                         self.ok("descendants", "1"))
+        self.assertIn("at least 2 generations", self.fails(
+            "descendants", "1", "--generations", "1"))
+
+    def test_cousins_children_cut_off_on_both_lines_are_counted_on_both(self):
+        out = self.ok("descendants", "1", "--generations", "3")
+        self.assertEqual(out.count("m. 1898  (2 children not shown)\n"), 2)
+        self.assertNotIn("set out above", out)
+
+    def test_generations_in_the_title_of_a_pdf(self):
+        path = str(self.folder / "chart.pdf")
+        self.assertEqual(
+            self.ok("descendants", "1", "--generations", "3", "--pdf", path),
+            f"Saved the descendants of William Hadley (1), 3 generations, to "
+            f"{path} (1 page).\n")
 
 
 class FamilySheetTest(KindredTestCase):

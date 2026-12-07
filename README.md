@@ -147,6 +147,25 @@ is shown each time, but their ancestors only the first time, marked
 "(ancestors shown above)" after that. Like `show`, `ancestors` takes a name
 as well as a number.
 
+To show fewer generations, give how many with `--generations`, counting the
+person as the first: 4 goes back to their great-grandparents. Anyone in the
+last generation shown who has parents recorded is marked, so you know the
+line carries on:
+
+    kindred ancestors 1 --generations 3
+
+        ┌── William Hadley (4)  1871–1930
+    ┌── Arthur Hadley (2)  abt 1898–1962
+    │   └── Lucy Bate (5)  bap 1873  (mother not shown)
+    Helen Margaret Hadley (1)  b. 1931
+    │   ┌── Thomas Parkes (6)  b. 1870
+    └── Edith Annie Parkes (3)  1901–1975
+        └── Mother not recorded
+
+The mark says which are left out: "(parents not shown)", or "(father not
+shown)" or "(mother not shown)" when only one is recorded. Run `ancestors`
+for that person to see further back.
+
 ## Descendants
 
 Set out everyone descended from a person: their children, grandchildren and
@@ -183,6 +202,22 @@ husband and wife are both descended from the person, as when cousins marry,
 their children are set out under whichever of them comes first, and the second
 time the reader is pointed back to them. `descendants` takes a name as well as
 a number.
+
+`--generations` works here too, counting the person as the first: 4 comes
+down to their great-grandchildren. People in the last generation shown still
+have their husbands and wives, and where children of theirs are left out, the
+number is given beside the other parent:
+
+    kindred descendants 35 --generations 2
+
+    1 William Hadley (35)  1815–1880
+      + Hannah Bate (36)  b. 1818  m. 1840
+        2 William Hadley (24)  abt 1842–1868
+          + Mary Ann Round (25)  abt 1818–1870  m. 1863  (2 children not shown)
+          + Emma Bate (40)  b. 1840  m. 1874  (1 child not shown)
+
+With `--pdf`, the number of generations goes in the title, such as
+"Descendants of William Hadley (35), 4 generations".
 
 ## Family sheets
 
