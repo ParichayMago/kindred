@@ -37,6 +37,29 @@ Look at their page, using the number `add` printed:
       Born  about 1842  Leeds, Yorkshire, England
       Died  9 Aug 1868  Bradford, Yorkshire, England
 
+Say who someone's parents are, by number. Give both, or just the one you know:
+
+    kindred parents 14 --father 24 --mother 25
+    kindred parents 31 --mother 25
+
+The person's page then shows their father and mother, and each parent's page
+lists their children, oldest first (children with no birth date come last):
+
+    William Hadley
+    Person 14
+
+      Born  about 1842  Leeds, Yorkshire, England
+      Died  9 Aug 1868  Bradford, Yorkshire, England
+
+    Parents
+      Father  24  William Hadley  1815–1880
+      Mother  25  Mary Ann Round  b. abt 1818
+
+Running `parents` again with a different father or mother replaces the one
+recorded, and says so. Kindred refuses links that can't be right: someone as
+their own parent or ancestor, or one person as a father of one child and the
+mother of another. When it refuses, nothing is changed.
+
 `kindred list` shows everyone with their numbers and the years they were born
 and died, sorted by surname and then oldest first, so each family sits
 together:
@@ -75,6 +98,13 @@ so `9/8/1868` (9 August or 8 September?) is refused. Impossible dates such as
 `31 Apr 1868` are refused too. 29 February is accepted in any year divisible
 by four, because the Julian calendar, still used in many places in the 1700s
 and later, had a leap day in 1700, 1800 and 1900.
+
+## Upgrading
+
+When a new version of Kindred needs more in the database, it upgrades the file
+the first time it opens it. Upgrades only add to the file, never change what is
+already there, and happen all at once or not at all. Older versions of Kindred
+can't open a database after it has been upgraded.
 
 ## Tests
 

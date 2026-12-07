@@ -65,6 +65,19 @@ def _parser():
     show.add_argument("id", type=int, help="the person's number")
     show.set_defaults(run=_show)
 
+    parents = commands.add_parser(
+        "parents", parents=[db_option], help="say who a person's parents are",
+        description="Record a person's father, mother or both. Giving a "
+                    "different father or mother later replaces the one "
+                    "recorded.",
+        epilog="Example: kindred parents 14 --father 24 --mother 25")
+    parents.add_argument("id", type=int, help="the child's number")
+    parents.add_argument("--father", type=int, metavar="NUMBER",
+                         help="the father's number")
+    parents.add_argument("--mother", type=int, metavar="NUMBER",
+                         help="the mother's number")
+    parents.set_defaults(run=_parents)
+
     people = commands.add_parser(
         "list", parents=[db_option], help="list everyone, with their numbers",
         description="List everyone in the database, with their numbers and "
@@ -127,6 +140,23 @@ def _show(args, out):
     _print_page(person, out)
 
 
+def _parents(args, out):
+    given = {role: getattr(args, role) for role in db.ROLES
+             if getattr(args, role) is not None}
+    if not given:
+        raise UsageError("Give --father NUMBER, --mother NUMBER or both.")
+    conn = db.open_existing(_db_path(args))
+    replaced = db.set_parents(conn, args.id, given)
+    person = db.get_person(conn, args.id)
+    conn.close()
+    for role, previous in replaced.items():
+        print(f"Replaced {role} {previous} with {person.parents[role]}.",
+              file=out)
+    if replaced:
+        print(file=out)
+    _print_page(person, out)
+
+
 def _list(args, out):
     conn = db.open_existing(_db_path(args))
     people = db.list_people(conn)
@@ -148,10 +178,15 @@ def _list(args, out):
 def _family_order(person):
     """By surname, then oldest first; one-word names and unknown births last."""
     family = surname(person.name)
+    return (family == "", family.casefold()) + _oldest_first(person)
+
+
+def _oldest_first(person):
+    """Unknown births last, then by name."""
     birth = person.event("birth")
     birth_key = birth.date.sort_key if birth and birth.date else None
-    return (family == "", family.casefold(), birth_key is None, birth_key or 0,
-            person.name.casefold(), person.id)
+    return (birth_key is None, birth_key or 0, person.name.casefold(),
+            person.id)
 
 
 def _year(person, kind):
@@ -170,12 +205,37 @@ def _print_page(person, out):
         if event:
             rows.append((label, str(event.date) if event.date else "",
                          event.place or ""))
-    if not rows:
+    if rows:
+        _print_table(rows, out)
+    else:
         print("  No birth or death recorded.", file=out)
-        return
 
-    label_width = max(len(label) for label, _, _ in rows)
-    date_width = max(len(date) for _, date, _ in rows)
-    for label, date, place in rows:
-        line = f"  {label:<{label_width}}  {date:<{date_width}}  {place}"
-        print(line.rstrip(), file=out)
+    if person.parents:
+        print("\nParents", file=out)
+        _print_table([(role.capitalize(), str(p.id), p.name, _lifespan(p))
+                      for role, p in person.parents.items()],
+                     out, right_aligned={1})
+    if person.children:
+        print("\nChildren", file=out)
+        _print_table([(str(c.id), c.name, _lifespan(c))
+                      for c in sorted(person.children, key=_oldest_first)],
+                     out, right_aligned={0})
+
+
+def _lifespan(person):
+    born, died = _year(person, "birth"), _year(person, "death")
+    if born and died:
+        return f"{born}–{died}"
+    if born:
+        return f"b. {born}"
+    if died:
+        return f"d. {died}"
+    return ""
+
+
+def _print_table(rows, out, right_aligned=()):
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        cells = [cell.rjust(width) if i in right_aligned else cell.ljust(width)
+                 for i, (cell, width) in enumerate(zip(row, widths))]
+        print(("  " + "  ".join(cells)).rstrip(), file=out)
