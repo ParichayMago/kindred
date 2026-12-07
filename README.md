@@ -37,6 +37,16 @@ Look at their page, using the number `add` printed:
       Born  about 1842  Leeds, Yorkshire, England
       Died  9 Aug 1868  Bradford, Yorkshire, England
 
+A baptism and a burial can be recorded the same way, with `--baptism-date`,
+`--baptism-place`, `--burial-date` and `--burial-place`, and appear on the page
+beside the birth and death:
+
+    kindred add "William Hadley" --birth-date "about 1842" \
+        --baptism-date "6 Mar 1842" --baptism-place "All Saints, Sedgley"
+
+      Born      about 1842
+      Baptised  6 Mar 1842  All Saints, Sedgley
+
 Say who someone's parents are, by number. Give both, or just the one you know:
 
     kindred parents 14 --father 24 --mother 25
@@ -102,9 +112,13 @@ together:
      5  William Hadley             1930
 
 The years keep a short form of any qualifier: `abt`, `bef`, `aft`, and
-`1820/1825` for "between 1820 and 1825". The surname is taken to be the last
+`1820/1825` for "between 1820 and 1825". When there is no birth date the
+baptism year is shown instead, marked `bap 1842`, and when there is no death
+date the burial year, marked `bur 1890`; the same goes for the years beside
+parents, spouses and children on a page. The surname is taken to be the last
 word of the name, skipping Jr, Sr, II, III and IV and keeping particles such as
-"van der" or "Le" with it. People with no birth date come after the rest of
+"van der" or "Le" with it. Oldest first goes by the birth date, or the baptism
+date when there is no birth date. People with neither come after the rest of
 their surname, and people with a one-word name such as "Mary" come at the very
 end.
 
@@ -113,8 +127,9 @@ end.
 Each of these says what it changed and shows the page afterwards.
 
 Correct a person's name, dates or places. Anything you leave out is kept;
-`--clear` removes a date or place that shouldn't be there (`birth-date`,
-`birth-place`, `death-date` or `death-place`, as many times as needed):
+`--clear` removes a date or place that shouldn't be there (such as
+`birth-date`, `baptism-place`, `death-date` or `burial-place`, as many times
+as needed):
 
     kindred edit 9 --name "Edith Annie Parkes" --birth-date "3 Mar 1871"
     kindred edit 9 --clear death-date --clear death-place

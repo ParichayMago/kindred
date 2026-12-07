@@ -62,7 +62,7 @@ _UPGRADES = [
 
 SCHEMA_VERSION = 1 + len(_UPGRADES)
 
-EVENT_KINDS = ("birth", "death")
+EVENT_KINDS = ("birth", "baptism", "death", "burial")
 ROLES = ("father", "mother")
 SPOUSE_ROLES = ("husband", "wife")
 
@@ -184,7 +184,8 @@ def update_person(conn, person_id, name=None, dates=None, places=None,
                   clear=()):
     """Correct a person's name, or the dates and places of their events.
 
-    dates and places map an event kind ("birth", "death") to the new value;
+    dates and places map an event kind ("birth", "burial", ...) to the new
+    value;
     clear holds (kind, "date") or (kind, "place") pairs to remove. Anything
     not mentioned is kept. Returns a list of (what, old, new) for each change,
     with None for a value that wasn't, or is no longer, recorded.

@@ -12,7 +12,12 @@ from kindred.names import surname
 
 DB_ENV = "KINDRED_DB"
 
-_EVENT_LABELS = {"birth": "Born", "death": "Died"}
+_EVENT_LABELS = {"birth": "Born", "baptism": "Baptised", "death": "Died",
+                 "burial": "Buried"}
+
+# When there is no birth or death date, the baptism or burial stands in for
+# it in lists and sorting, marked so it isn't taken for the real thing.
+_STAND_INS = {"birth": ("baptism", "bap"), "death": ("burial", "bur")}
 
 
 class UsageError(Exception):
@@ -51,10 +56,11 @@ def _parser():
 
     add = commands.add_parser(
         "add", parents=[db_option], help="add a person",
-        description="Add a person, with their birth and death if known.",
+        description="Add a person, with their birth, baptism, death and "
+                    "burial if known.",
         epilog=f"Dates can be written like {EXAMPLES}.")
     add.add_argument("name", help="the person's name, e.g. \"Mary Ann Hale\"")
-    for kind in ("birth", "death"):
+    for kind in db.EVENT_KINDS:
         add.add_argument(f"--{kind}-date", metavar="DATE",
                          help=f"date of {kind}")
         add.add_argument(f"--{kind}-place", metavar="PLACE",
@@ -71,7 +77,8 @@ def _parser():
         "edit", parents=[db_option],
         help="correct a person's name, dates or places",
         description="Correct a person's name, or the date or place of their "
-                    "birth or death. Anything you don't give is kept.",
+                    "birth, baptism, death or burial. Anything you don't "
+                    "give is kept.",
         epilog=f"Dates can be written like {EXAMPLES}. "
                f"Example: kindred edit 9 --birth-date \"3 Mar 1871\" "
                f"--clear death-place")
@@ -86,15 +93,15 @@ def _parser():
         "--clear", action="append", default=[], metavar="WHAT",
         choices=[f"{kind}-{part}" for kind in db.EVENT_KINDS
                  for part in ("date", "place")],
-        help="remove a date or place that shouldn't be there: birth-date, "
-             "birth-place, death-date or death-place (can be given more "
-             "than once)")
+        help="remove a date or place that shouldn't be there, such as "
+             "birth-date, baptism-place, death-date or burial-place (can be "
+             "given more than once)")
     edit.set_defaults(run=_edit)
 
     remove = commands.add_parser(
         "remove", parents=[db_option], help="remove a person",
-        description="Remove a person, with their birth and death and their "
-                    "links to parents, children and spouses. The people they "
+        description="Remove a person, with their birth, baptism, death and "
+                    "burial and their links to parents, children and spouses. The people they "
                     "are linked to stay. Their page is shown and you are "
                     "asked to confirm first. Their number is not reused.")
     remove.add_argument("id", type=int, help="the person's number")
@@ -173,7 +180,7 @@ def _add(args, out):
         raise UsageError("The name is empty.")
 
     events = []
-    for kind in ("birth", "death"):
+    for kind in db.EVENT_KINDS:
         date = _date_option(getattr(args, f"{kind}_date"),
                             f"{kind.capitalize()} date")
         place = _place_option(getattr(args, f"{kind}_place"))
@@ -237,9 +244,8 @@ def _edit(args, out):
             values[kind] = read(text)
     clear = {tuple(what.split("-")) for what in args.clear}
     if name is None and not dates and not places and not clear:
-        raise UsageError("Give what to change: --name, --birth-date, "
-                         "--birth-place, --death-date, --death-place or "
-                         "--clear.")
+        raise UsageError("Give what to change: --name, a date or place such "
+                         "as --birth-date or --burial-place, or --clear.")
 
     conn = db.open_existing(_db_path(args))
     changes = db.update_person(conn, args.id, name, dates, places, clear)
@@ -379,16 +385,31 @@ def _family_order(person):
 
 
 def _oldest_first(person):
-    """Unknown births last, then by name."""
-    birth = person.event("birth")
-    birth_key = birth.date.sort_key if birth and birth.date else None
+    """By birth, or baptism if there's no birth date; unknown last."""
+    date, _ = _dated(person, "birth")
+    birth_key = date.sort_key if date else None
     return (birth_key is None, birth_key or 0, person.name.casefold(),
             person.id)
 
 
-def _year(person, kind):
+def _dated(person, kind):
+    """The date of a birth or death, or of the baptism or burial standing in
+    for it, with the mark for a stand-in ("bap" or "bur") or None."""
     event = person.event(kind)
-    return event.date.year_text if event and event.date else ""
+    if event and event.date:
+        return event.date, None
+    stand_in, mark = _STAND_INS[kind]
+    event = person.event(stand_in)
+    if event and event.date:
+        return event.date, mark
+    return None, None
+
+
+def _year(person, kind):
+    date, mark = _dated(person, kind)
+    if date is None:
+        return ""
+    return f"{mark} {date.year_text}" if mark else date.year_text
 
 
 def _print_page(person, out):
@@ -405,7 +426,7 @@ def _print_page(person, out):
     if rows:
         _print_table(rows, out)
     else:
-        print("  No birth or death recorded.", file=out)
+        print("  No birth, baptism, death or burial recorded.", file=out)
 
     if person.parents:
         print("\nParents", file=out)
@@ -483,9 +504,9 @@ def _lifespan(person):
     if born and died:
         return f"{born}–{died}"
     if born:
-        return f"b. {born}"
+        return born if _dated(person, "birth")[1] else f"b. {born}"
     if died:
-        return f"d. {died}"
+        return died if _dated(person, "death")[1] else f"d. {died}"
     return ""
 
 

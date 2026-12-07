@@ -63,7 +63,7 @@ class CliTest(KindredTestCase):
                          "  Died  before 1871\n")
 
         self.ok("add", "--db", self.db, "B")
-        self.assertIn("No birth or death recorded.",
+        self.assertIn("No birth, baptism, death or burial recorded.",
                       self.ok("show", "--db", self.db, "2"))
 
     def test_database_path_from_environment(self):
@@ -447,7 +447,7 @@ class CorrectionTest(KindredTestCase):
         self.ok("edit", "1", "--clear", "death-date", "--clear", "death-place")
         self.assertNotIn("Died", self.ok("show", "1"))
         self.ok("edit", "1", "--clear", "birth-date")
-        self.assertIn("No birth or death recorded.", self.ok("show", "1"))
+        self.assertIn("No birth, baptism, death or burial recorded.", self.ok("show", "1"))
 
     def test_edit_sorts_by_the_new_birth_date(self):
         self.ok("edit", "7", "--birth-date", "1820")
@@ -583,6 +583,85 @@ class CorrectionTest(KindredTestCase):
         self.assertIn("There is no person 7.", self.fails("show", "7"))
         self.assertIn("There is no person 99.",
                       self.fails("remove", "99", "--yes"))
+
+
+class BaptismAndBurialTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+
+    def test_page_shows_baptism_and_burial_beside_birth_and_death(self):
+        out = self.ok("add", "William Hadley", "--birth-date", "about 1842",
+                      "--baptism-date", "6 mar 1842",
+                      "--baptism-place", "All Saints, Sedgley",
+                      "--death-date", "Jan 1890",
+                      "--burial-date", "12 Jan 1890",
+                      "--burial-place", "All Saints, Sedgley")
+        self.assertEqual(out, "Added person 1.\n\n" + self.ok("show", "1"))
+        self.assertEqual(self.ok("show", "1"),
+                         "William Hadley\n"
+                         "Person 1\n"
+                         "\n"
+                         "  Born      about 1842\n"
+                         "  Baptised  6 Mar 1842   All Saints, Sedgley\n"
+                         "  Died      Jan 1890\n"
+                         "  Buried    12 Jan 1890  All Saints, Sedgley\n")
+
+    def test_list_falls_back_on_baptism_and_burial_years(self):
+        for argv in [
+                ("John Hadley", "--baptism-date", "4 Jun 1815",
+                 "--burial-date", "abt 1880"),                         # 1
+                ("William Hadley", "--birth-date", "about 1842",
+                 "--baptism-date", "6 Mar 1842",
+                 "--burial-date", "12 Jan 1890"),                      # 2
+                ("Mary Hadley", "--birth-date", "1844",
+                 "--death-date", "1850", "--burial-date", "1851"),    # 3
+                ("Ann Hadley", "--baptism-date", "1843"),              # 4
+                ("Sarah Hadley", "--birth-place", "Sedgley",
+                 "--baptism-date", "1846"),                            # 5
+                ("Jane Hadley", "--burial-place", "Sedgley")]:         # 6
+            self.ok("add", *argv)
+        self.assertEqual(self.ok("list"),
+                         "   Name            Born      Died\n"
+                         "1  John Hadley     bap 1815  bur abt 1880\n"
+                         "2  William Hadley  abt 1842  bur 1890\n"
+                         "4  Ann Hadley      bap 1843\n"
+                         "3  Mary Hadley     1844      1850\n"
+                         "5  Sarah Hadley    bap 1846\n"
+                         "6  Jane Hadley\n")
+
+    def test_relatives_years_fall_back_too(self):
+        self.ok("add", "John Hadley", "--baptism-date", "1815",
+                "--burial-date", "1880")
+        self.ok("add", "Ann Hadley", "--baptism-date", "1843")
+        self.ok("add", "Mary Hadley", "--birth-date", "1844",
+                "--burial-date", "1850")
+        self.ok("add", "Jane Hadley", "--burial-date", "1841")
+        for child in ("2", "3", "4"):
+            self.ok("parents", child, "--father", "1")
+        self.assertIn("Father  1  John Hadley  bap 1815–bur 1880\n",
+                      self.ok("show", "2"))
+        self.assertTrue(self.ok("show", "1").endswith(
+            "  Children\n"
+            "    2  Ann Hadley   bap 1843\n"
+            "    3  Mary Hadley  1844–bur 1850\n"
+            "    4  Jane Hadley  bur 1841\n"))
+
+    def test_edit_and_clear_baptism_and_burial(self):
+        self.ok("add", "William Hadley", "--baptism-date", "1842",
+                "--burial-place", "Sedgley")
+        out = self.ok("edit", "1", "--baptism-date", "6 Mar 1842",
+                      "--baptism-place", "All Saints, Sedgley",
+                      "--clear", "burial-place")
+        self.assertTrue(out.startswith(
+            "Changed the baptism date from 1842 to 6 Mar 1842.\n"
+            "Added the baptism place: All Saints, Sedgley.\n"
+            "Removed the burial place: Sedgley.\n\n"))
+        self.assertNotIn("Buried", out)
+        self.assertIn("Burial date:",
+                      self.fails("edit", "1", "--burial-date", "12/1/1890"))
 
 
 class UpgradeTest(KindredTestCase):
