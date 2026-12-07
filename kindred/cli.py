@@ -7,6 +7,7 @@ from pathlib import Path
 
 from kindred import db
 from kindred.dates import DateError, EXAMPLES, parse_date
+from kindred.names import surname
 
 DB_ENV = "KINDRED_DB"
 
@@ -66,7 +67,9 @@ def _parser():
 
     people = commands.add_parser(
         "list", parents=[db_option], help="list everyone, with their numbers",
-        description="List everyone in the database, with their numbers.")
+        description="List everyone in the database, with their numbers and "
+                    "the years they were born and died, by surname and then "
+                    "oldest first.")
     people.set_defaults(run=_list)
 
     return parser
@@ -130,9 +133,30 @@ def _list(args, out):
     conn.close()
     if not people:
         print("No one has been added yet.", file=out)
-    width = len(str(max((p.id for p in people), default=0)))
-    for person in people:
-        print(f"{person.id:>{width}}  {person.name}", file=out)
+        return
+
+    rows = [(str(p.id), p.name, _year(p, "birth"), _year(p, "death"))
+            for p in sorted(people, key=_family_order)]
+    header = ("", "Name", "Born", "Died")
+    widths = [max(len(row[i]) for row in [header] + rows) for i in range(3)]
+    for number, name, born, died in [header] + rows:
+        line = (f"{number:>{widths[0]}}  {name:<{widths[1]}}  "
+                f"{born:<{widths[2]}}  {died}")
+        print(line.rstrip(), file=out)
+
+
+def _family_order(person):
+    """By surname, then oldest first; one-word names and unknown births last."""
+    family = surname(person.name)
+    birth = person.event("birth")
+    birth_key = birth.date.sort_key if birth and birth.date else None
+    return (family == "", family.casefold(), birth_key is None, birth_key or 0,
+            person.name.casefold(), person.id)
+
+
+def _year(person, kind):
+    event = person.event(kind)
+    return event.date.year_text if event and event.date else ""
 
 
 def _print_page(person, out):

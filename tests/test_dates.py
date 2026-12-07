@@ -60,6 +60,15 @@ class ParseDateTest(unittest.TestCase):
         self.assertEqual(parse_date("Mar 1921").sort_key, 19210300)
         self.assertEqual(parse_date("about 1842").sort_key, 18420000)
 
+    def test_year_text(self):
+        for text, expected in [
+                ("9 Aug 1868", "1868"), ("Mar 1921", "1921"),
+                ("about 1842", "abt 1842"), ("before Mar 1871", "bef 1871"),
+                ("after 1900", "aft 1900"),
+                ("between 1840 and 1845", "1840/1845"),
+                ("between Mar 1840 and Jun 1840", "1840")]:
+            self.assertEqual(parse_date(text).year_text, expected, text)
+
     def test_leap_days(self):
         self.assertReads("29 Feb 1868", "29 Feb 1868")
         self.assertReads("29 Feb 1700", "29 Feb 1700")  # Julian calendar

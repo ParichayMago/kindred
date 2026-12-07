@@ -111,14 +111,21 @@ def get_person(conn, person_id):
     if row is None:
         return None
     person = Person(*row)
-    for kind, date, place in conn.execute(
-            "SELECT kind, date, place FROM event WHERE person_id = ?"
-            " ORDER BY date_sort IS NULL, date_sort, id", (person_id,)):
-        person.events.append(
-            Event(kind, parse_date(date) if date else None, place))
+    _add_events(conn, {person.id: person}, "WHERE person_id = ?", (person_id,))
     return person
 
 
 def list_people(conn):
-    return [Person(*row) for row in conn.execute(
-        "SELECT id, name FROM person ORDER BY name COLLATE NOCASE, id")]
+    """Everyone, with their events, in the order they were added."""
+    people = {row[0]: Person(*row) for row in conn.execute(
+        "SELECT id, name FROM person ORDER BY id")}
+    _add_events(conn, people)
+    return list(people.values())
+
+
+def _add_events(conn, people, where="", params=()):
+    for person_id, kind, date, place in conn.execute(
+            f"SELECT person_id, kind, date, place FROM event {where}"
+            f" ORDER BY date_sort IS NULL, date_sort, id", params):
+        people[person_id].events.append(
+            Event(kind, parse_date(date) if date else None, place))

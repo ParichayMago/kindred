@@ -37,7 +37,23 @@ Look at their page, using the number `add` printed:
       Born  about 1842  Leeds, Yorkshire, England
       Died  9 Aug 1868  Bradford, Yorkshire, England
 
-`kindred list` shows everyone with their numbers.
+`kindred list` shows everyone with their numbers and the years they were born
+and died, sorted by surname and then oldest first, so each family sits
+together:
+
+        Name            Born       Died
+     6  Daniel Donovan  1820/1825
+     2  Daniel Donovan  1850       bef 1901
+     3  William Hadley  abt 1842   1868
+     1  William Hadley  1871
+     5  William Hadley             1930
+
+The years keep a short form of any qualifier: `abt`, `bef`, `aft`, and
+`1820/1825` for "between 1820 and 1825". The surname is taken to be the last
+word of the name, skipping Jr, Sr, II, III and IV and keeping particles such as
+"van der" or "Le" with it. People with no birth date come after the rest of
+their surname, and people with a one-word name such as "Mary" come at the very
+end.
 
 ## Dates
 

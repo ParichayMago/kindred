@@ -93,6 +93,16 @@ class Date:
     def sort_key(self):
         return self.start.sort_key
 
+    @property
+    def year_text(self):
+        """Just the year, keeping the qualifier: "abt 1842", "1840/1845"."""
+        if self.qualifier == "between":
+            if self.start.year == self.end.year:
+                return str(self.start.year)
+            return f"{self.start.year}/{self.end.year}"
+        short = {"about": "abt ", "before": "bef ", "after": "aft "}
+        return f"{short.get(self.qualifier, '')}{self.start.year}"
+
 
 def parse_date(text):
     """Read a date as typed. Raises DateError with a readable message."""

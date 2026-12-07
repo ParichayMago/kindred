@@ -73,12 +73,32 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.ok("list", "--db", self.db),
                          "No one has been added yet.\n")
 
-    def test_list(self):
-        self.ok("init", "--db", self.db)
-        self.ok("add", "--db", self.db, "Thomas Hale")
-        self.ok("add", "--db", self.db, "ann Briggs")
-        self.assertEqual(self.ok("list", "--db", self.db),
-                         "2  ann Briggs\n1  Thomas Hale\n")
+    def test_list_by_surname_then_oldest_first(self):
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("William Hadley", "--birth-date", "1871"),
+                ("Daniel Donovan", "--birth-date", "Mar 1850",
+                 "--death-date", "before 1901"),
+                ("William Hadley", "--birth-date", "about 1842",
+                 "--death-date", "9 Aug 1868"),
+                ("Mary",),
+                ("William Hadley", "--death-date", "1930"),
+                ("daniel donovan", "--birth-date", "between 1820 and 1825"),
+                ("Ann Hadley", "--birth-date", "1871"),
+                ("Thomas Barry",)]:
+            self.ok("add", *argv)
+
+        self.assertEqual(self.ok("list"),
+                         "   Name            Born       Died\n"
+                         "8  Thomas Barry\n"
+                         "6  daniel donovan  1820/1825\n"
+                         "2  Daniel Donovan  1850       bef 1901\n"
+                         "3  William Hadley  abt 1842   1868\n"
+                         "7  Ann Hadley      1871\n"
+                         "1  William Hadley  1871\n"
+                         "5  William Hadley             1930\n"
+                         "4  Mary\n")
 
     def test_needs_a_database_path(self):
         code, _, err = self.run_kindred("show", "1")
