@@ -479,8 +479,10 @@ def _nothing_to_show(reason, args, out):
     print(f"{reason}.", file=out)
 
 
-def _show_chart(title, lines, args, out):
-    """Print the lines of a chart, or save them in a PDF with the title."""
+def _show_chart(title, lines, args, out, outline=False):
+    """Print the lines of a chart, or save them in a PDF with the title. With
+    outline, a page of the PDF starting part way through a family repeats the
+    lines above it that it is indented beneath."""
     if args.pdf is None:
         for line in lines:
             print(line, file=out)
@@ -489,7 +491,7 @@ def _show_chart(title, lines, args, out):
     made = _today()
     made = f"Made {made.day} {MONTH_NAMES[made.month - 1]} {made.year}"
     try:
-        count = pdf.write(path, title, made, lines)
+        count = pdf.write(path, title, made, lines, outline)
     except (pdf.PdfError, OSError) as e:
         raise UsageError(str(e)) from None
     pages = "1 page" if count == 1 else f"{count} pages"
@@ -548,7 +550,7 @@ def _descendants(args, out):
         _nothing_to_show(f"No children are recorded for {person}", args, out)
         return
     _show_chart(f"Descendants of {person}", _descendant_lines(
-        person, 1, "", {}), args, out)
+        person, 1, "", {}), args, out, outline=True)
 
 
 def _descendant_lines(person, generation, indent, set_out):
@@ -635,7 +637,7 @@ def _family(args, out):
         husband, wife = person, partner
     _show_chart(f"Family of {husband} and {wife}",
                 _family_sheet(husband, wife, family.marriage, children),
-                args, out)
+                args, out, outline=True)
 
 
 def _married(marriage):

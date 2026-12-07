@@ -46,11 +46,16 @@ class PdfError(Exception):
     pass
 
 
-def write(path, title, made, lines):
+def write(path, title, made, lines, outline=False):
     """Write lines of monospaced text, such as a chart, to a PDF at path, with
     the title and made (e.g. "Made 7 Dec 2026") at the top of the first page
     and the title and page number at the foot of each. Returns the number of
     pages.
+
+    With outline, each line belongs to the line before it that is indented
+    less, as a child belongs to its parents. A page that starts part way
+    through begins by repeating the lines its first line belongs to, marked
+    as continued, so that it can be read without turning back.
 
     Refuses to overwrite anything but a PDF, so a mistyped name can't wipe
     out a database.
@@ -66,20 +71,23 @@ def write(path, title, made, lines):
             if f.read(5) != b"%PDF-":
                 raise PdfError(f"{path} already exists and isn't a PDF; "
                                f"I won't overwrite it.")
-    pages = layout(title, made, lines)
+    pages = layout(title, made, lines, outline)
     path.write_bytes(_document(title, pages))
     return len(pages)
 
 
-def layout(title, made, lines):
+def layout(title, made, lines, outline=False):
     """The pages, each a list of (font, size, x, y, text) to set, where font
     is "regular" or "bold" and y is the baseline from the foot of the page.
-    Box-drawing characters in the text are to be drawn as lines."""
+    Box-drawing characters in the text are to be drawn as lines. For
+    outline, see write."""
     lines = [printable(line) for line in lines]
     size = body_size(lines)
     columns = int(TEXT_WIDTH / (ADVANCE * size) + 1e-9)
-    lines = wrap(lines, columns)
+    blocks = _wrapped(lines, columns)
     leading = LEADING * size
+    top = PAGE_HEIGHT - TOP_MARGIN - size
+    page_lines = int((top - BOTTOM_MARGIN) / leading + 1e-9) + 1
 
     page = []
     y = PAGE_HEIGHT - TOP_MARGIN
@@ -93,13 +101,40 @@ def layout(title, made, lines):
     y -= 2 * leading
 
     pages = [page]
-    for line in lines:
+
+    def room():
         if y < BOTTOM_MARGIN:
-            page = []
-            pages.append(page)
-            y = PAGE_HEIGHT - TOP_MARGIN - size
+            return 0
+        return int((y - BOTTOM_MARGIN) / leading + 1e-9) + 1
+
+    def put(line):
+        nonlocal y
         page.append(("regular", size, SIDE_MARGIN, y, line))
         y -= leading
+
+    def new_page(i, part_way):
+        """Start a page with the lines line i belongs to, and line i itself
+        if the page starts part way through it."""
+        nonlocal page, y
+        page = []
+        pages.append(page)
+        y = top
+        if outline:
+            for j in _belongs_to(lines, i) + ([i] if part_way else []):
+                for part in _wrapped([lines[j] + "  (continued)"],
+                                     columns)[0]:
+                    put(part)
+
+    for i, parts in enumerate(blocks):
+        if not lines[i].strip() and (y == top or not room()):
+            continue  # no blank line at the top of a page
+        if outline and room() < _with_first_belonging(blocks, lines, i) \
+                <= page_lines // 2:
+            new_page(i, False)
+        for k, part in enumerate(parts):
+            if not room():
+                new_page(i, k > 0)
+            put(part)
 
     footer_columns = int(TEXT_WIDTH / (ADVANCE * FOOTER_SIZE))
     for number, page in enumerate(pages, 1):
@@ -163,14 +198,54 @@ def _tree_part(line):
     return line[:len(line) - len(line.lstrip(" " + "".join(_BOX)))]
 
 
+def _belongs_to(lines, i):
+    """The numbers of the lines line i belongs to in an outline, from the
+    least indented: each is the nearest line before that is indented less."""
+    indent = _indent(lines[i])
+    found = []
+    for j in range(i - 1, -1, -1):
+        if indent == 0:
+            break
+        if lines[j].strip() and _indent(lines[j]) < indent:
+            found.append(j)
+            indent = _indent(lines[j])
+    return found[::-1]
+
+
+def _with_first_belonging(blocks, lines, i):
+    """How many lines line i takes, wrapped, with the line after it if that
+    belongs to it, and so on down to a line nothing belongs to. A page that
+    ends with line i should end with these too, so that it doesn't stop at
+    lines whose belongings are all overleaf, nor part way through a wrapped
+    line."""
+    count = len(blocks[i])
+    for j in range(i + 1, len(lines)):
+        if not lines[j].strip():
+            continue
+        if _indent(lines[j]) <= _indent(lines[i]):
+            break
+        count += len(blocks[j])
+        i = j
+    return count
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip(" "))
+
+
 def wrap(lines, columns):
     """The lines, with any longer than columns wrapped at spaces. Wrapped text
     stays to the right of the line's tree lines, and any tree line running on
     down to the next line is carried past the wrapped part."""
+    return [part for parts in _wrapped(lines, columns) for part in parts]
+
+
+def _wrapped(lines, columns):
+    """Each line as the list of lines it is wrapped into; see wrap."""
     result = []
     for i, line in enumerate(lines):
         if len(line) <= columns:
-            result.append(line)
+            result.append([line])
             continue
         tree = _tree_part(line)
         text = line[len(tree):]
@@ -184,7 +259,8 @@ def wrap(lines, columns):
             "\u2502" if j < len(below) and below[j] in _CONTINUES_UP else " "
             for j in range(len(tree) + hang))
         parts = _fill(text, columns - len(tree), columns - len(carried))
-        result += [tree + parts[0]] + [carried + part for part in parts[1:]]
+        result.append([tree + parts[0]]
+                      + [carried + part for part in parts[1:]])
     return result
 
 

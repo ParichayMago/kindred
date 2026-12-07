@@ -73,6 +73,19 @@ def body_sizes(pages):
             and not text.startswith("Made ")}
 
 
+def body(page):
+    """The lines of a laid-out page, without its title, date or footer."""
+    return [text for _, _, _, y, text in page
+            if y != pdf.FOOTER_BASELINE and text not in ("Title", "Made today")]
+
+
+def first_page_lines(widest=""):
+    """How many short lines fit on the first page, when the widest line is
+    as given."""
+    pages = pdf.layout("Title", "Made today", ["1 Line"] * 200 + [widest])
+    return len(body(pages[0]))
+
+
 class PdfTest(KindredTestCase):
 
     def setUp(self):
@@ -186,6 +199,72 @@ class PdfTest(KindredTestCase):
                                     for n in range(150)])
         self.assertEqual(body_sizes(pages), {pdf.LARGEST})
         self.assert_within_margins(pages)
+
+    def test_each_page_repeats_the_parents_its_first_line_hangs_from(self):
+        conn = db.open_existing(self.db)
+        with conn:
+            peter = db.add_person(conn, "Peter Hadley")               # 5
+        db.set_parents(conn, peter, {"father": 2, "mother": 3})
+        for n in range(150):
+            with conn:
+                child = db.add_person(conn, f"Grandchild {n:03} Hadley")
+            db.set_parents(conn, child, {"father": peter})
+        conn.close()
+        self.ok("descendants", "2", "--pdf", self.out)
+        pages = [page_text(page)[:-1] for page in read_pdf(self.out)]
+        self.assertEqual(len(pages), 3)
+        for page in pages[1:]:
+            self.assertEqual(page[:4], [
+                "1 Arthur Hadley (2)  abt 1898\u20131962  (continued)",
+                "+ Edith Annie Parkes (3)  b. 1901  m. 1925  (continued)",
+                "2 Peter Hadley (5)  (continued)",
+                "+ Mother not recorded  (continued)"])
+            self.assertTrue(page[4].startswith("3 Grandchild"))
+        everything = [line for page in pages for line in page]
+        self.assertEqual(
+            [line for line in everything if line.startswith("3 Grandchild")],
+            [f"3 Grandchild {n:03} Hadley ({n + 6})" for n in range(150)])
+        self.assertEqual(everything.count("2 Peter Hadley (5)"), 1)
+
+    def test_a_page_does_not_end_before_what_hangs_from_its_last_line(self):
+        fillers = [f"1 Filler {n}" for n in range(first_page_lines() - 2)]
+        pages = pdf.layout("Title", "Made today", fillers + [
+            "1 Parent", "  + Spouse", "    2 Child", "1 Next"], outline=True)
+        self.assertEqual(body(pages[0]), fillers)
+        self.assertEqual(body(pages[1]),
+                         ["1 Parent", "  + Spouse", "    2 Child", "1 Next"])
+
+    def test_a_wrapped_line_is_kept_together(self):
+        long = "1 " + " ".join(["word"] * 40)
+        fillers = [f"1 Filler {n}"
+                   for n in range(first_page_lines(long) - 1)]
+        pages = pdf.layout("Title", "Made today",
+                           fillers + [long, "", "1 After"], outline=True)
+        self.assertEqual(body(pages[0]), fillers)
+        self.assertEqual(" ".join(part.strip()
+                                  for part in body(pages[1])[:-2]), long)
+        self.assertEqual(body(pages[1])[-2:], ["", "1 After"])
+
+    def test_no_blank_line_at_the_top_of_a_page(self):
+        fillers = [f"1 Filler {n}" for n in range(first_page_lines())]
+        pages = pdf.layout("Title", "Made today", fillers + ["", "1 After"],
+                           outline=True)
+        self.assertEqual(body(pages[1]), ["1 After"])
+
+    def test_family_sheet_pages_repeat_the_heading_and_child(self):
+        conn = db.open_existing(self.db)
+        for n in range(40):
+            with conn:
+                child = db.add_person(conn, f"Child {n:02} Hadley", [
+                    db.Event("birth", None, "Sedgley")])
+            db.set_parents(conn, child, {"father": 2, "mother": 3})
+        conn.close()
+        self.ok("family", "2", "--pdf", self.out)
+        pages = [page_text(page)[:-1] for page in read_pdf(self.out)]
+        self.assertGreater(len(pages), 1)
+        for page in pages[1:]:
+            self.assertEqual(page[0], "Children  (continued)")
+            self.assertRegex(page[1], r"^\d+  Child \d\d Hadley \(\d+\)$")
 
     def test_family_sheet(self):
         self.ok("source", "add", "St Mary marriage register")

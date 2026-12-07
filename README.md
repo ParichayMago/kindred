@@ -257,6 +257,22 @@ Margaret Hadley (1)", and the date it was made. Each page has that title and
 "Page 2 of 5" at the foot. A long chart runs on over as many pages as it
 needs.
 
+In descendants and on family sheets, a page that starts part way through a
+family begins by repeating the people its first entry hangs from, generation
+by generation, each marked "(continued)", so you needn't turn back to see
+whose children they are:
+
+    1 William Hadley (35)  1815–1880  (continued)
+      + Hannah Bate (36)  b. 1818  m. 1840  (continued)
+        2 William Hadley (24)  abt 1842–1868  (continued)
+          + Emma Bate (40)  b. 1840  m. 1874  (continued)
+            3 Thomas Hadley (41)  b. 1875
+
+On a family sheet the same goes for a heading such as "Children" and the
+child whose details run over. A page never ends with someone whose family is
+all overleaf, and an entry too long for one line is never split between two
+pages.
+
 Nothing is cut off at the right-hand edge. When the widest line won't fit
 across the page, the text is made smaller to fit, down to 7 points. A line
 that still won't fit carries on beneath, indented, with the chart's lines
