@@ -38,11 +38,29 @@ _UPGRADES = [
 
     CREATE INDEX parent_parent ON parent(parent_id);
     """,
+    """
+    CREATE TABLE marriage (
+        id         INTEGER PRIMARY KEY,
+        husband_id INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+        wife_id    INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+        date       TEXT,
+        date_sort  INTEGER,
+        place      TEXT,
+        UNIQUE (husband_id, wife_id),
+        CHECK (husband_id != wife_id)
+    );
+
+    CREATE INDEX marriage_wife ON marriage(wife_id);
+    """,
 ]
 
 SCHEMA_VERSION = 1 + len(_UPGRADES)
 
 ROLES = ("father", "mother")
+SPOUSE_ROLES = ("husband", "wife")
+
+_MALE_ROLES = {"father", "husband"}
+_FEMALE_ROLES = {"mother", "wife"}
 
 
 class DatabaseError(Exception):
@@ -57,12 +75,21 @@ class Event:
 
 
 @dataclass
+class Marriage:
+    spouse: "Person"
+    spouse_role: str  # "husband" or "wife"
+    date: Date | None = None
+    place: str | None = None
+
+
+@dataclass
 class Person:
     id: int
     name: str
     events: list[Event] = field(default_factory=list)
-    parents: dict[str, "Person"] = field(default_factory=dict)
-    children: list["Person"] = field(default_factory=list)
+    parents: dict[str, "Person"] = field(default_factory=dict, repr=False)
+    children: list["Person"] = field(default_factory=list, repr=False)
+    marriages: list[Marriage] = field(default_factory=list, repr=False)
 
     def event(self, kind):
         return next((e for e in self.events if e.kind == kind), None)
@@ -144,7 +171,12 @@ def add_person(conn, name, events=()):
 
 
 def get_person(conn, person_id):
-    """A person with their events, parents and children (in no set order)."""
+    """A person with their events, parents, marriages and children.
+
+    Each child comes with both of their recorded parents, so the children can
+    be told apart by their other parent. Children and marriages are in no set
+    order.
+    """
     person = _load(conn, [person_id]).get(person_id)
     if person is None:
         return None
@@ -152,10 +184,34 @@ def get_person(conn, person_id):
         "SELECT role, parent_id FROM parent WHERE child_id = ?", (person_id,)))
     child_ids = [row[0] for row in conn.execute(
         "SELECT child_id FROM parent WHERE parent_id = ?", (person_id,))]
-    relatives = _load(conn, list(parent_ids.values()) + child_ids)
-    person.parents = {role: relatives[parent_ids[role]]
+    marks = ", ".join("?" * len(child_ids))
+    childrens_parents = conn.execute(
+        f"SELECT child_id, role, parent_id FROM parent"
+        f" WHERE child_id IN ({marks})", child_ids).fetchall()
+    marriages = conn.execute(
+        "SELECT husband_id, wife_id, date, place FROM marriage"
+        " WHERE husband_id = ? OR wife_id = ?",
+        (person_id, person_id)).fetchall()
+
+    wanted = set(parent_ids.values()) | set(child_ids)
+    wanted |= {row[2] for row in childrens_parents}
+    wanted |= {row[0] for row in marriages} | {row[1] for row in marriages}
+    wanted.discard(person_id)
+    people = _load(conn, list(wanted))
+    people[person_id] = person
+
+    person.parents = {role: people[parent_ids[role]]
                       for role in ROLES if role in parent_ids}
-    person.children = [relatives[i] for i in child_ids]
+    person.children = [people[i] for i in child_ids]
+    for child_id, role, parent_id in childrens_parents:
+        people[child_id].parents[role] = people[parent_id]
+    for husband_id, wife_id, date, place in marriages:
+        if husband_id == person_id:
+            spouse, role = people[wife_id], "wife"
+        else:
+            spouse, role = people[husband_id], "husband"
+        person.marriages.append(
+            Marriage(spouse, role, parse_date(date) if date else None, place))
     return person
 
 
@@ -208,19 +264,7 @@ def set_parents(conn, child_id, parents):
 
 
 def _check_parent(conn, child, role, parent):
-    other_role = "mother" if role == "father" else "father"
-    other = conn.execute(
-        "SELECT child_id FROM parent WHERE parent_id = ? AND role = ?"
-        " ORDER BY child_id != ?, child_id LIMIT 1",
-        (parent.id, other_role, child.id)).fetchone()
-    if other and other[0] == child.id:
-        raise DatabaseError(
-            f"{parent} is already {child}'s {other_role}, so can't also be "
-            f"their {role}.")
-    if other:
-        raise DatabaseError(
-            f"{parent} is recorded as the {other_role} of "
-            f"{_require(conn, other[0])}, so can't be a {role}.")
+    _check_consistent(conn, parent, role)
 
     is_descendant = conn.execute(
         "WITH RECURSIVE descendant(id) AS ("
@@ -233,6 +277,75 @@ def _check_parent(conn, child, role, parent):
     if is_descendant:
         raise DatabaseError(
             f"{parent} is a descendant of {child}, so can't be their {role}.")
+
+
+def set_marriage(conn, husband_id, wife_id, date=None, place=None):
+    """Record a marriage, or update the date and place of one recorded.
+
+    Returns None for a new marriage, otherwise a list of
+    (what, old value, new value) for each detail that changed. A date or place
+    left as None is kept as it is.
+    """
+    with conn:
+        husband = _require(conn, husband_id)
+        wife = _require(conn, wife_id)
+        if husband.id == wife.id:
+            raise DatabaseError(f"{husband} can't marry themselves.")
+
+        current = conn.execute(
+            "SELECT date, place FROM marriage"
+            " WHERE husband_id = ? AND wife_id = ?",
+            (husband.id, wife.id)).fetchone()
+        if current is None:
+            conn.execute(
+                "INSERT INTO marriage (husband_id, wife_id, date, date_sort,"
+                " place) VALUES (?, ?, ?, ?, ?)",
+                (husband.id, wife.id, str(date) if date else None,
+                 date.sort_key if date else None, place))
+            changes = None
+        else:
+            old_date, old_place = current
+            changes = []
+            if date is not None and str(date) != old_date:
+                changes.append(("date", old_date, str(date)))
+                conn.execute(
+                    "UPDATE marriage SET date = ?, date_sort = ?"
+                    " WHERE husband_id = ? AND wife_id = ?",
+                    (str(date), date.sort_key, husband.id, wife.id))
+            if place is not None and place != old_place:
+                changes.append(("place", old_place, place))
+                conn.execute(
+                    "UPDATE marriage SET place = ?"
+                    " WHERE husband_id = ? AND wife_id = ?",
+                    (place, husband.id, wife.id))
+
+        _check_consistent(conn, husband, "husband")
+        _check_consistent(conn, wife, "wife")
+        return changes
+
+
+def _check_consistent(conn, person, role):
+    """Refuse a role that clashes with one recorded, like a father as a wife.
+
+    Called after a change is made, so that raising rolls it back.
+    """
+    clashing = _FEMALE_ROLES if role in _MALE_ROLES else _MALE_ROLES
+    for other_role in sorted(clashing):
+        if other_role in ROLES:
+            row = conn.execute(
+                "SELECT child_id FROM parent WHERE parent_id = ? AND role = ?"
+                " ORDER BY child_id LIMIT 1",
+                (person.id, other_role)).fetchone()
+        else:
+            spouse_column = "wife_id" if other_role == "husband" else "husband_id"
+            row = conn.execute(
+                f"SELECT {spouse_column} FROM marriage"
+                f" WHERE {other_role}_id = ? ORDER BY id LIMIT 1",
+                (person.id,)).fetchone()
+        if row:
+            raise DatabaseError(
+                f"{person} is recorded as the {other_role} of "
+                f"{_require(conn, row[0])}, so can't be a {role}.")
 
 
 def _require(conn, person_id):

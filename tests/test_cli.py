@@ -178,21 +178,26 @@ class ParentsTest(KindredTestCase):
     def test_parents_pages_list_children_oldest_first(self):
         for child in ("5", "4", "1", "6"):
             self.ok("parents", child, "--father", "2", "--mother", "3")
-        children = ("\n"
-                    "Children\n"
-                    "  1  William Hadley  abt 1842–1868\n"
-                    "  4  Ann Hadley      b. 1845\n"
-                    "  6  Sarah Hadley    d. bef 1841\n"
-                    "  5  Thomas Hadley\n")
-        self.assertTrue(self.ok("show", "2").endswith(children))
-        self.assertTrue(self.ok("show", "3").endswith(children))
+        children = ("  No marriage recorded\n"
+                    "  Children\n"
+                    "    1  William Hadley  abt 1842–1868\n"
+                    "    4  Ann Hadley      b. 1845\n"
+                    "    6  Sarah Hadley    d. bef 1841\n"
+                    "    5  Thomas Hadley\n")
+        self.assertTrue(self.ok("show", "2").endswith(
+            "\nMother  3  Mary Ann Round  b. abt 1818\n" + children))
+        self.assertTrue(self.ok("show", "3").endswith(
+            "\nFather  2  William Hadley  1815–1880\n" + children))
 
     def test_only_the_mother(self):
         self.ok("parents", "4", "--mother", "3")
         page = self.ok("show", "4")
         self.assertIn("Parents\n  Mother  3  Mary Ann Round", page)
         self.assertNotIn("Father", page)
-        self.assertIn("Children\n  4  Ann Hadley", self.ok("show", "3"))
+        self.assertTrue(self.ok("show", "3").endswith(
+            "\nFather not recorded\n"
+            "  Children\n"
+            "    4  Ann Hadley  b. 1845\n"))
         self.assertNotIn("Children", self.ok("show", "2"))
 
     def test_father_added_later_keeps_mother(self):
@@ -231,7 +236,8 @@ class ParentsTest(KindredTestCase):
             (("parents", "5", "--father", "3", "--mother", "3"),
              "Mary Ann Round (3) can't be both father and mother."),
             (("parents", "1", "--father", "3"),
-             "Mary Ann Round (3) is already William Hadley (1)'s mother"),
+             "Mary Ann Round (3) is recorded as the mother of "
+             "William Hadley (1), so can't be a father."),
             (("parents", "5", "--mother", "2"),
              "William Hadley (2) is recorded as the father of "
              "William Hadley (1), so can't be a mother."),
@@ -250,6 +256,154 @@ class ParentsTest(KindredTestCase):
         page = self.ok("show", "5")
         self.assertIn("Father  7  John Kelly", page)
         self.assertNotIn("Mother", page)
+
+
+class MarriageTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("William Hadley", "--birth-date", "1815",
+                 "--death-date", "1880"),                             # 1
+                ("Mary Ann Round", "--birth-date", "about 1818",
+                 "--death-date", "1870"),                             # 2
+                ("Emma Bate", "--birth-date", "1840"),                # 3
+                ("William Hadley", "--birth-date", "1864"),           # 4
+                ("Ann Hadley", "--birth-date", "Mar 1866"),           # 5
+                ("Thomas Hadley", "--birth-date", "1875"),            # 6
+                ("Sarah Hadley", "--birth-date", "1877"),             # 7
+                ("Jane Cox",),                                        # 8
+                ("John Hadley", "--birth-date", "1850"),              # 9
+                ("Lucy Hadley", "--birth-date", "1852")]:             # 10
+            self.ok("add", *argv)
+
+    def fails(self, *argv):
+        code, out, err = self.run_kindred(*argv)
+        self.assertEqual(code, 1, out)
+        return err
+
+    def test_husbands_page_shows_each_wife_with_her_children(self):
+        for child, mother in [("7", "3"), ("5", "2"), ("4", "2"), ("6", "3"),
+                              ("9", "8")]:
+            self.ok("parents", child, "--father", "1", "--mother", mother)
+        self.ok("parents", "10", "--father", "1")
+        # Entered out of order; shown by marriage date.
+        self.ok("marriage", "--husband", "1", "--wife", "3", "--date", "1874")
+        out = self.ok("marriage", "--husband", "1", "--wife", "2",
+                      "--date", "25 Dec 1863", "--place", "Sedgley")
+
+        page = self.ok("show", "1")
+        self.assertEqual(out, "Recorded the marriage of William Hadley (1) "
+                              "and Mary Ann Round (2).\n\n" + page)
+        self.assertEqual(page,
+                         "William Hadley\n"
+                         "Person 1\n"
+                         "\n"
+                         "  Born  1815\n"
+                         "  Died  1880\n"
+                         "\n"
+                         "Wife  2  Mary Ann Round  abt 1818–1870\n"
+                         "  Married  25 Dec 1863  Sedgley\n"
+                         "  Children\n"
+                         "    4  William Hadley  b. 1864\n"
+                         "    5  Ann Hadley      b. 1866\n"
+                         "\n"
+                         "Wife  3  Emma Bate  b. 1840\n"
+                         "  Married  1874\n"
+                         "  Children\n"
+                         "    6  Thomas Hadley  b. 1875\n"
+                         "    7  Sarah Hadley   b. 1877\n"
+                         "\n"
+                         "Mother  8  Jane Cox\n"
+                         "  No marriage recorded\n"
+                         "  Children\n"
+                         "    9  John Hadley  b. 1850\n"
+                         "\n"
+                         "Mother not recorded\n"
+                         "  Children\n"
+                         "    10  Lucy Hadley  b. 1852\n")
+
+    def test_wifes_page_shows_her_husband_and_their_children(self):
+        self.ok("parents", "4", "--father", "1", "--mother", "2")
+        self.ok("parents", "5", "--mother", "2")
+        self.ok("marriage", "--husband", "1", "--wife", "2",
+                "--date", "25 Dec 1863", "--place", "Sedgley")
+        self.assertTrue(self.ok("show", "2").endswith(
+            "\n"
+            "Husband  1  William Hadley  1815–1880\n"
+            "  Married  25 Dec 1863  Sedgley\n"
+            "  Children\n"
+            "    4  William Hadley  b. 1864\n"
+            "\n"
+            "Father not recorded\n"
+            "  Children\n"
+            "    5  Ann Hadley  b. 1866\n"))
+
+    def test_marriage_without_children_date_or_place(self):
+        self.ok("marriage", "--husband", "1", "--wife", "3")
+        self.assertTrue(self.ok("show", "3").endswith(
+            "\nHusband  1  William Hadley  1815–1880\n  Married\n"))
+
+    def test_undated_marriages_come_after_dated_ones(self):
+        self.ok("marriage", "--husband", "1", "--wife", "8")
+        self.ok("marriage", "--husband", "1", "--wife", "3", "--date", "1874")
+        page = self.ok("show", "1")
+        self.assertLess(page.index("Emma Bate"), page.index("Jane Cox"))
+
+    def test_changing_the_date_or_place(self):
+        self.ok("marriage", "--husband", "1", "--wife", "2", "--date", "1863")
+        out = self.ok("marriage", "--husband", "1", "--wife", "2",
+                      "--date", "25 dec 1863", "--place", "Sedgley")
+        self.assertTrue(out.startswith(
+            "Changed the date of the marriage of William Hadley (1) and "
+            "Mary Ann Round (2) from 1863 to 25 Dec 1863.\n"
+            "Changed the place of the marriage of William Hadley (1) and "
+            "Mary Ann Round (2) from not recorded to Sedgley.\n\n"))
+        # Leaving one out keeps it.
+        out = self.ok("marriage", "--husband", "1", "--wife", "2",
+                      "--place", "Sedgley, Staffordshire")
+        self.assertIn("  Married  25 Dec 1863  Sedgley, Staffordshire\n", out)
+        out = self.ok("marriage", "--husband", "1", "--wife", "2")
+        self.assertTrue(out.startswith("The marriage of William Hadley (1) and "
+                                       "Mary Ann Round (2) was already "
+                                       "recorded like this.\n"))
+
+    def test_bad_date_records_nothing(self):
+        err = self.fails("marriage", "--husband", "1", "--wife", "2",
+                         "--date", "25/12/1863")
+        self.assertIn("Marriage date:", err)
+        self.assertNotIn("Married", self.ok("show", "1"))
+
+    def test_refuses_impossible_marriages(self):
+        self.ok("parents", "4", "--father", "1", "--mother", "2")
+        self.ok("marriage", "--husband", "6", "--wife", "3")
+        cases = [
+            (("marriage", "--husband", "1", "--wife", "1"),
+             "William Hadley (1) can't marry themselves."),
+            (("marriage", "--husband", "5", "--wife", "99"),
+             "There is no person 99."),
+            (("marriage", "--husband", "2", "--wife", "7"),
+             "Mary Ann Round (2) is recorded as the mother of "
+             "William Hadley (4), so can't be a husband."),
+            (("marriage", "--husband", "4", "--wife", "1"),
+             "William Hadley (1) is recorded as the father of "
+             "William Hadley (4), so can't be a wife."),
+            (("marriage", "--husband", "3", "--wife", "7"),
+             "Emma Bate (3) is recorded as the wife of Thomas Hadley (6), "
+             "so can't be a husband."),
+            (("parents", "5", "--father", "3"),
+             "Emma Bate (3) is recorded as the wife of Thomas Hadley (6), "
+             "so can't be a father."),
+            (("parents", "5", "--mother", "6"),
+             "Thomas Hadley (6) is recorded as the husband of Emma Bate (3), "
+             "so can't be a mother."),
+        ]
+        for argv, message in cases:
+            self.assertIn(message, self.fails(*argv), argv)
+        self.assertNotIn("Husband", self.ok("show", "7"))
+        self.assertNotIn("Parents", self.ok("show", "5"))
 
 
 class UpgradeTest(KindredTestCase):

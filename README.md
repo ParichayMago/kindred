@@ -42,8 +42,7 @@ Say who someone's parents are, by number. Give both, or just the one you know:
     kindred parents 14 --father 24 --mother 25
     kindred parents 31 --mother 25
 
-The person's page then shows their father and mother, and each parent's page
-lists their children, oldest first (children with no birth date come last):
+The person's page then shows their father and mother:
 
     William Hadley
     Person 14
@@ -56,9 +55,39 @@ lists their children, oldest first (children with no birth date come last):
       Mother  25  Mary Ann Round  b. abt 1818
 
 Running `parents` again with a different father or mother replaces the one
-recorded, and says so. Kindred refuses links that can't be right: someone as
-their own parent or ancestor, or one person as a father of one child and the
-mother of another. When it refuses, nothing is changed.
+recorded, and says so.
+
+Record a marriage, with its date and place if you know them:
+
+    kindred marriage --husband 24 --wife 25 --date "25 Dec 1863" --place Sedgley
+    kindred marriage --husband 24 --wife 40 --date 1874
+
+Running `marriage` again for the same couple changes the date or place you
+give, keeps the one you leave out, and says what changed.
+
+A parent's page shows each spouse, in order of marriage, with the children
+they had together underneath, oldest first (children with no birth date come
+last). Children whose other parent has no marriage recorded are grouped under
+that parent, and children whose other parent isn't recorded come at the end:
+
+    Wife  25  Mary Ann Round  abt 1818–1870
+      Married  25 Dec 1863  Sedgley
+      Children
+        14  William Hadley  abt 1842–1868
+        15  Ann Hadley      b. 1845
+
+    Wife  40  Emma Bate  b. 1840
+      Married  1874
+      Children
+        41  Thomas Hadley  b. 1875
+
+    Mother not recorded
+      Children
+        52  Lucy Hadley  b. 1852
+
+Kindred refuses links that can't be right: someone as their own parent or
+ancestor, or one person in both a man's role (father, husband) and a woman's
+role (mother, wife). When it refuses, nothing is changed.
 
 `kindred list` shows everyone with their numbers and the years they were born
 and died, sorted by surname and then oldest first, so each family sits

@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from kindred import db
@@ -78,6 +79,23 @@ def _parser():
                          help="the mother's number")
     parents.set_defaults(run=_parents)
 
+    marriage = commands.add_parser(
+        "marriage", parents=[db_option], help="record a marriage",
+        description="Record a marriage, with its date and place if known. "
+                    "Running it again for the same couple changes the date "
+                    "or place given.",
+        epilog="Example: kindred marriage --husband 24 --wife 25 "
+               "--date \"25 Dec 1863\" --place Sedgley")
+    marriage.add_argument("--husband", type=int, metavar="NUMBER",
+                          required=True, help="the husband's number")
+    marriage.add_argument("--wife", type=int, metavar="NUMBER",
+                          required=True, help="the wife's number")
+    marriage.add_argument("--date", metavar="DATE",
+                          help="date of the marriage")
+    marriage.add_argument("--place", metavar="PLACE",
+                          help="place of the marriage")
+    marriage.set_defaults(run=_marriage)
+
     people = commands.add_parser(
         "list", parents=[db_option], help="list everyone, with their numbers",
         description="List everyone in the database, with their numbers and "
@@ -110,15 +128,9 @@ def _add(args, out):
 
     events = []
     for kind in ("birth", "death"):
-        date_text = getattr(args, f"{kind}_date")
-        place = getattr(args, f"{kind}_place")
-        place = " ".join(place.split()) if place else None
-        date = None
-        if date_text is not None:
-            try:
-                date = parse_date(date_text)
-            except DateError as e:
-                raise UsageError(f"{kind.capitalize()} date: {e}") from None
+        date = _date_option(getattr(args, f"{kind}_date"),
+                            f"{kind.capitalize()} date")
+        place = _place_option(getattr(args, f"{kind}_place"))
         if date or place:
             events.append(db.Event(kind, date, place))
 
@@ -129,6 +141,21 @@ def _add(args, out):
     conn.close()
     print(f"Added person {person_id}.\n", file=out)
     _print_page(person, out)
+
+
+def _date_option(text, what):
+    if text is None:
+        return None
+    try:
+        return parse_date(text)
+    except DateError as e:
+        raise UsageError(f"{what}: {e}") from None
+
+
+def _place_option(text):
+    if text is None:
+        return None
+    return " ".join(text.split()) or None
 
 
 def _show(args, out):
@@ -155,6 +182,28 @@ def _parents(args, out):
     if replaced:
         print(file=out)
     _print_page(person, out)
+
+
+def _marriage(args, out):
+    date = _date_option(args.date, "Marriage date")
+    place = _place_option(args.place)
+    conn = db.open_existing(_db_path(args))
+    changes = db.set_marriage(conn, args.husband, args.wife, date, place)
+    husband = db.get_person(conn, args.husband)
+    conn.close()
+    wife = next(m.spouse for m in husband.marriages
+                if m.spouse.id == args.wife)
+    if changes is None:
+        print(f"Recorded the marriage of {husband} and {wife}.", file=out)
+    elif not changes:
+        print(f"The marriage of {husband} and {wife} was already recorded "
+              f"like this.", file=out)
+    for what, old, new in changes or ():
+        old = old or "not recorded"
+        print(f"Changed the {what} of the marriage of {husband} and {wife} "
+              f"from {old} to {new}.", file=out)
+    print(file=out)
+    _print_page(husband, out)
 
 
 def _list(args, out):
@@ -215,11 +264,70 @@ def _print_page(person, out):
         _print_table([(role.capitalize(), str(p.id), p.name, _lifespan(p))
                       for role, p in person.parents.items()],
                      out, right_aligned={1})
-    if person.children:
-        print("\nChildren", file=out)
-        _print_table([(str(c.id), c.name, _lifespan(c))
-                      for c in sorted(person.children, key=_oldest_first)],
-                     out, right_aligned={0})
+    _print_families(person, out)
+
+
+_OTHER_ROLE = {"father": "mother", "mother": "father"}
+
+
+@dataclass
+class _Family:
+    """One spouse or other parent, and the children the person had by them."""
+
+    partner: db.Person | None
+    partner_role: str
+    marriage: db.Marriage | None = None
+    children: list = field(default_factory=list)
+
+    @property
+    def order(self):
+        """Marriages by date, then other parents by eldest child, then
+        children whose other parent isn't recorded."""
+        if self.marriage:
+            date = self.marriage.date
+            return (0, date is None, date.sort_key if date else 0,
+                    self.partner.id)
+        if self.partner:
+            return (1, min(map(_oldest_first, self.children)))
+        return (2,)
+
+
+def _print_families(person, out):
+    families = {}
+    for marriage in person.marriages:
+        families[marriage.spouse.id] = _Family(
+            marriage.spouse, marriage.spouse_role, marriage)
+    for child in person.children:
+        role = next(r for r, p in child.parents.items() if p.id == person.id)
+        other_role = _OTHER_ROLE[role]
+        other = child.parents.get(other_role)
+        key = other.id if other else None
+        if key not in families:
+            families[key] = _Family(other, other_role)
+        families[key].children.append(child)
+
+    for family in sorted(families.values(), key=lambda f: f.order):
+        print(file=out)
+        if family.partner:
+            partner = family.partner
+            print(f"{family.partner_role.capitalize()}  {partner.id}  "
+                  f"{partner.name}  {_lifespan(partner)}".rstrip(), file=out)
+        else:
+            print(f"{family.partner_role.capitalize()} not recorded", file=out)
+
+        if family.marriage:
+            details = [str(family.marriage.date or ""),
+                       family.marriage.place or ""]
+            print(("  Married  " + "  ".join(d for d in details if d))
+                  .rstrip(), file=out)
+        elif family.partner:
+            print("  No marriage recorded", file=out)
+
+        if family.children:
+            print("  Children", file=out)
+            _print_table([(str(c.id), c.name, _lifespan(c))
+                          for c in sorted(family.children, key=_oldest_first)],
+                         out, right_aligned={0}, indent="    ")
 
 
 def _lifespan(person):
@@ -233,9 +341,9 @@ def _lifespan(person):
     return ""
 
 
-def _print_table(rows, out, right_aligned=()):
+def _print_table(rows, out, right_aligned=(), indent="  "):
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for row in rows:
         cells = [cell.rjust(width) if i in right_aligned else cell.ljust(width)
                  for i, (cell, width) in enumerate(zip(row, widths))]
-        print(("  " + "  ".join(cells)).rstrip(), file=out)
+        print((indent + "  ".join(cells)).rstrip(), file=out)
