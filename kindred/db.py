@@ -52,10 +52,17 @@ _UPGRADES = [
 
     CREATE INDEX marriage_wife ON marriage(wife_id);
     """,
+    # Numbers of removed people are never given out again, so a number in
+    # the researcher's notes can't come to mean someone else.
+    """
+    CREATE TABLE next_person_number (number INTEGER NOT NULL);
+    INSERT INTO next_person_number SELECT coalesce(max(id), 0) + 1 FROM person;
+    """,
 ]
 
 SCHEMA_VERSION = 1 + len(_UPGRADES)
 
+EVENT_KINDS = ("birth", "death")
 ROLES = ("father", "mother")
 SPOUSE_ROLES = ("husband", "wife")
 
@@ -158,7 +165,10 @@ def _connect(path):
 def add_person(conn, name, events=()):
     with conn:
         person_id = conn.execute(
-            "INSERT INTO person (name) VALUES (?)", (name,)).lastrowid
+            "SELECT number FROM next_person_number").fetchone()[0]
+        conn.execute("UPDATE next_person_number SET number = number + 1")
+        conn.execute(
+            "INSERT INTO person (id, name) VALUES (?, ?)", (person_id, name))
         for event in events:
             conn.execute(
                 "INSERT INTO event (person_id, kind, date, date_sort, place)"
@@ -168,6 +178,72 @@ def add_person(conn, name, events=()):
                  event.date.sort_key if event.date else None,
                  event.place))
     return person_id
+
+
+def update_person(conn, person_id, name=None, dates=None, places=None,
+                  clear=()):
+    """Correct a person's name, or the dates and places of their events.
+
+    dates and places map an event kind ("birth", "death") to the new value;
+    clear holds (kind, "date") or (kind, "place") pairs to remove. Anything
+    not mentioned is kept. Returns a list of (what, old, new) for each change,
+    with None for a value that wasn't, or is no longer, recorded.
+    """
+    dates, places = dates or {}, places or {}
+    with conn:
+        person = _require(conn, person_id)
+        changes = []
+        if name is not None and name != person.name:
+            conn.execute("UPDATE person SET name = ? WHERE id = ?",
+                         (name, person.id))
+            changes.append(("name", person.name, name))
+
+        for kind in EVENT_KINDS:
+            row = conn.execute(
+                "SELECT id, date, place FROM event"
+                " WHERE person_id = ? AND kind = ? ORDER BY id LIMIT 1",
+                (person.id, kind)).fetchone()
+            event_id, old_date, old_place = row or (None, None, None)
+            new_date, new_place = old_date, old_place
+            if (kind, "date") in clear:
+                new_date = None
+            elif kind in dates:
+                new_date = str(dates[kind])
+            if (kind, "place") in clear:
+                new_place = None
+            elif kind in places:
+                new_place = places[kind]
+
+            if new_date != old_date:
+                changes.append((f"{kind} date", old_date, new_date))
+            if new_place != old_place:
+                changes.append((f"{kind} place", old_place, new_place))
+            if (new_date, new_place) == (old_date, old_place):
+                continue
+            new_sort = parse_date(new_date).sort_key if new_date else None
+            if event_id is None:
+                conn.execute(
+                    "INSERT INTO event (person_id, kind, date, date_sort,"
+                    " place) VALUES (?, ?, ?, ?, ?)",
+                    (person.id, kind, new_date, new_sort, new_place))
+            elif new_date is None and new_place is None:
+                conn.execute("DELETE FROM event WHERE id = ?", (event_id,))
+            else:
+                conn.execute(
+                    "UPDATE event SET date = ?, date_sort = ?, place = ?"
+                    " WHERE id = ?", (new_date, new_sort, new_place, event_id))
+        return changes
+
+
+def remove_person(conn, person_id):
+    """Remove a person with their events and their links to other people.
+
+    The other people stay. Returns the removed person.
+    """
+    with conn:
+        person = _require(conn, person_id)
+        conn.execute("DELETE FROM person WHERE id = ?", (person.id,))
+        return person
 
 
 def get_person(conn, person_id):
@@ -223,15 +299,28 @@ def list_people(conn):
     return list(people.values())
 
 
-def set_parents(conn, child_id, parents):
+def set_parents(conn, child_id, parents, remove=()):
     """Record a child's parents, given as {"father": id, "mother": id}.
 
-    Either role can be left out. Returns {role: previous parent} for each
-    role that already had a different parent recorded, which is replaced.
-    Nothing is changed if any of it would be impossible.
+    Either role can be left out, and the roles in remove are taken off.
+    Returns {role: previous parent} for each role that already had a
+    different parent recorded, which is replaced or removed. Nothing is
+    changed if any of it would be impossible.
     """
     with conn:
         child = _require(conn, child_id)
+        replaced = {}
+        for role in remove:
+            row = conn.execute(
+                "SELECT parent_id FROM parent WHERE child_id = ? AND role = ?",
+                (child.id, role)).fetchone()
+            if row is None:
+                raise DatabaseError(f"{child} has no {role} recorded.")
+            replaced[role] = _require(conn, row[0])
+            conn.execute(
+                "DELETE FROM parent WHERE child_id = ? AND role = ?",
+                (child.id, role))
+
         given = {role: _require(conn, parents[role])
                  for role in ROLES if role in parents}
         if len(given) == 2 and given["father"].id == given["mother"].id:
@@ -241,7 +330,6 @@ def set_parents(conn, child_id, parents):
         current = dict(conn.execute(
             "SELECT role, parent_id FROM parent WHERE child_id = ?",
             (child_id,)))
-        replaced = {}
         for role, parent in given.items():
             if parent.id == child.id:
                 raise DatabaseError(f"{child} can't be their own {role}.")
@@ -265,37 +353,49 @@ def set_parents(conn, child_id, parents):
 
 def _check_parent(conn, child, role, parent):
     _check_consistent(conn, parent, role)
+    if _is_descendant(conn, parent, child):
+        raise DatabaseError(
+            f"{parent} is a descendant of {child}, so can't be their {role}.")
 
-    is_descendant = conn.execute(
+
+def _is_descendant(conn, person, ancestor):
+    return conn.execute(
         "WITH RECURSIVE descendant(id) AS ("
         "  SELECT child_id FROM parent WHERE parent_id = ?"
         "  UNION"
         "  SELECT parent.child_id FROM parent"
         "  JOIN descendant ON parent.parent_id = descendant.id)"
         " SELECT 1 FROM descendant WHERE id = ?",
-        (child.id, parent.id)).fetchone()
-    if is_descendant:
-        raise DatabaseError(
-            f"{parent} is a descendant of {child}, so can't be their {role}.")
+        (ancestor.id, person.id)).fetchone() is not None
 
 
-def set_marriage(conn, husband_id, wife_id, date=None, place=None):
-    """Record a marriage, or update the date and place of one recorded.
+def set_marriage(conn, husband_id, wife_id, date=None, place=None, clear=()):
+    """Record a marriage, or correct the date and place of one recorded.
 
-    Returns None for a new marriage, otherwise a list of
-    (what, old value, new value) for each detail that changed. A date or place
-    left as None is kept as it is.
+    Returns None for a new marriage, otherwise a list of (what, old, new) for
+    each detail that changed, with None for a value that wasn't, or is no
+    longer, recorded. A date or place given as None is kept as it is, unless
+    "date" or "place" is in clear.
     """
     with conn:
         husband = _require(conn, husband_id)
         wife = _require(conn, wife_id)
         if husband.id == wife.id:
             raise DatabaseError(f"{husband} can't marry themselves.")
+        for older, younger in ((husband, wife), (wife, husband)):
+            if _is_descendant(conn, younger, older):
+                raise DatabaseError(
+                    f"{younger} is a descendant of {older}, so they can't "
+                    f"be married.")
 
         current = conn.execute(
             "SELECT date, place FROM marriage"
             " WHERE husband_id = ? AND wife_id = ?",
             (husband.id, wife.id)).fetchone()
+        if current is None and clear:
+            raise DatabaseError(
+                f"No marriage of {husband} and {wife} is recorded, so there "
+                f"is nothing to clear.")
         if current is None:
             conn.execute(
                 "INSERT INTO marriage (husband_id, wife_id, date, date_sort,"
@@ -305,23 +405,34 @@ def set_marriage(conn, husband_id, wife_id, date=None, place=None):
             changes = None
         else:
             old_date, old_place = current
-            changes = []
-            if date is not None and str(date) != old_date:
-                changes.append(("date", old_date, str(date)))
-                conn.execute(
-                    "UPDATE marriage SET date = ?, date_sort = ?"
-                    " WHERE husband_id = ? AND wife_id = ?",
-                    (str(date), date.sort_key, husband.id, wife.id))
-            if place is not None and place != old_place:
-                changes.append(("place", old_place, place))
-                conn.execute(
-                    "UPDATE marriage SET place = ?"
-                    " WHERE husband_id = ? AND wife_id = ?",
-                    (place, husband.id, wife.id))
+            new_date = None if "date" in clear else (
+                str(date) if date else old_date)
+            new_place = None if "place" in clear else (place or old_place)
+            changes = [(what, old, new) for what, old, new in (
+                ("date", old_date, new_date), ("place", old_place, new_place))
+                if old != new]
+            conn.execute(
+                "UPDATE marriage SET date = ?, date_sort = ?, place = ?"
+                " WHERE husband_id = ? AND wife_id = ?",
+                (new_date, parse_date(new_date).sort_key if new_date else None,
+                 new_place, husband.id, wife.id))
 
         _check_consistent(conn, husband, "husband")
         _check_consistent(conn, wife, "wife")
         return changes
+
+
+def remove_marriage(conn, husband_id, wife_id):
+    with conn:
+        husband = _require(conn, husband_id)
+        wife = _require(conn, wife_id)
+        removed = conn.execute(
+            "DELETE FROM marriage WHERE husband_id = ? AND wife_id = ?",
+            (husband.id, wife.id)).rowcount
+        if not removed:
+            raise DatabaseError(
+                f"No marriage of {husband} and {wife} is recorded.")
+        return husband, wife
 
 
 def _check_consistent(conn, person, role):

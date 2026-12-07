@@ -20,15 +20,20 @@ class KindredTestCase(unittest.TestCase):
         os.environ.pop("KINDRED_DB", None)
         self.addCleanup(env.stop)
 
-    def run_kindred(self, *argv):
+    def run_kindred(self, *argv, answer=""):
         out, err = io.StringIO(), io.StringIO()
-        code = main(list(argv), out, err)
+        code = main(list(argv), out, err, io.StringIO(answer))
         return code, out.getvalue(), err.getvalue()
 
-    def ok(self, *argv):
-        code, out, err = self.run_kindred(*argv)
+    def ok(self, *argv, answer=""):
+        code, out, err = self.run_kindred(*argv, answer=answer)
         self.assertEqual(code, 0, err)
         return out
+
+    def fails(self, *argv):
+        code, out, err = self.run_kindred(*argv)
+        self.assertEqual(code, 1, out)
+        return err
 
 
 class CliTest(KindredTestCase):
@@ -156,11 +161,6 @@ class ParentsTest(KindredTestCase):
                 ("John Kelly",)]:                                     # 7
             self.ok("add", *argv)
 
-    def fails(self, *argv):
-        code, out, err = self.run_kindred(*argv)
-        self.assertEqual(code, 1, out)
-        return err
-
     def test_page_shows_father_and_mother(self):
         out = self.ok("parents", "1", "--father", "2", "--mother", "3")
         self.assertEqual(out, self.ok("show", "1"))
@@ -279,11 +279,6 @@ class MarriageTest(KindredTestCase):
                 ("Lucy Hadley", "--birth-date", "1852")]:             # 10
             self.ok("add", *argv)
 
-    def fails(self, *argv):
-        code, out, err = self.run_kindred(*argv)
-        self.assertEqual(code, 1, out)
-        return err
-
     def test_husbands_page_shows_each_wife_with_her_children(self):
         for child, mother in [("7", "3"), ("5", "2"), ("4", "2"), ("6", "3"),
                               ("9", "8")]:
@@ -359,16 +354,16 @@ class MarriageTest(KindredTestCase):
         self.assertTrue(out.startswith(
             "Changed the date of the marriage of William Hadley (1) and "
             "Mary Ann Round (2) from 1863 to 25 Dec 1863.\n"
-            "Changed the place of the marriage of William Hadley (1) and "
-            "Mary Ann Round (2) from not recorded to Sedgley.\n\n"))
+            "Added the place of the marriage of William Hadley (1) and "
+            "Mary Ann Round (2): Sedgley.\n\n"))
         # Leaving one out keeps it.
         out = self.ok("marriage", "--husband", "1", "--wife", "2",
                       "--place", "Sedgley, Staffordshire")
         self.assertIn("  Married  25 Dec 1863  Sedgley, Staffordshire\n", out)
         out = self.ok("marriage", "--husband", "1", "--wife", "2")
-        self.assertTrue(out.startswith("The marriage of William Hadley (1) and "
-                                       "Mary Ann Round (2) was already "
-                                       "recorded like this.\n"))
+        self.assertTrue(out.startswith(
+            "Nothing changed: the marriage of William Hadley (1) and "
+            "Mary Ann Round (2) was already recorded like this.\n"))
 
     def test_bad_date_records_nothing(self):
         err = self.fails("marriage", "--husband", "1", "--wife", "2",
@@ -387,7 +382,7 @@ class MarriageTest(KindredTestCase):
             (("marriage", "--husband", "2", "--wife", "7"),
              "Mary Ann Round (2) is recorded as the mother of "
              "William Hadley (4), so can't be a husband."),
-            (("marriage", "--husband", "4", "--wife", "1"),
+            (("marriage", "--husband", "9", "--wife", "1"),
              "William Hadley (1) is recorded as the father of "
              "William Hadley (4), so can't be a wife."),
             (("marriage", "--husband", "3", "--wife", "7"),
@@ -406,6 +401,190 @@ class MarriageTest(KindredTestCase):
         self.assertNotIn("Parents", self.ok("show", "5"))
 
 
+class CorrectionTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("Joseph Hadley", "--birth-date", "1845",
+                 "--death-date", "1900", "--death-place", "Leeds"),   # 1
+                ("Ann Round", "--birth-date", "1820"),                # 2
+                ("Edith Annie Parkes", "--birth-date", "1871"),       # 3
+                ("Enoch Stokes",),                                    # 4
+                ("Martha Parkes",),                                   # 5
+                ("Honora Sullivan", "--birth-date", "abt 1830"),      # 6
+                ("Honora Sullivan",)]:                                # 7
+            self.ok("add", *argv)
+
+    def test_edit_name_dates_and_places(self):
+        out = self.ok("edit", "1", "--name", "Joseph  Hadley Jr",
+                      "--birth-date", "3 mar 1845", "--birth-place", "Sedgley",
+                      "--death-date", "bef 1901", "--clear", "death-place")
+        page = self.ok("show", "1")
+        self.assertEqual(out,
+                         "Changed the name from Joseph Hadley to "
+                         "Joseph Hadley Jr.\n"
+                         "Changed the birth date from 1845 to 3 Mar 1845.\n"
+                         "Added the birth place: Sedgley.\n"
+                         "Changed the death date from 1900 to before 1901.\n"
+                         "Removed the death place: Leeds.\n"
+                         "\n" + page)
+        self.assertTrue(page.startswith(
+            "Joseph Hadley Jr\n"
+            "Person 1\n"
+            "\n"
+            "  Born  3 Mar 1845   Sedgley\n"
+            "  Died  before 1901\n"))
+
+    def test_edit_keeps_what_is_not_given(self):
+        self.ok("edit", "1", "--death-place", "Leeds, Yorkshire")
+        self.assertIn("  Died  1900  Leeds, Yorkshire\n", self.ok("show", "1"))
+        self.assertIn("  Born  1845\n", self.ok("show", "1"))
+
+    def test_clearing_everything_about_a_death(self):
+        self.ok("edit", "1", "--clear", "death-date", "--clear", "death-place")
+        self.assertNotIn("Died", self.ok("show", "1"))
+        self.ok("edit", "1", "--clear", "birth-date")
+        self.assertIn("No birth or death recorded.", self.ok("show", "1"))
+
+    def test_edit_sorts_by_the_new_birth_date(self):
+        self.ok("edit", "7", "--birth-date", "1820")
+        self.assertLess(self.ok("list").index("7  Honora"),
+                        self.ok("list").index("6  Honora"))
+
+    def test_edit_with_nothing_changed(self):
+        out = self.ok("edit", "1", "--birth-date", "1845")
+        self.assertTrue(out.startswith(
+            "Nothing changed: Joseph Hadley (1) was already recorded like "
+            "this.\n"))
+
+    def test_edit_refusals(self):
+        cases = [
+            (("edit", "1"), "Give what to change"),
+            (("edit", "1", "--name", "  "), "The name is empty."),
+            (("edit", "1", "--birth-date", ""),
+             "The birth date is empty. To remove it, use --clear birth-date."),
+            (("edit", "1", "--death-place", "Leeds", "--clear", "death-place"),
+             "--death-place and --clear death-place can't go together."),
+            (("edit", "1", "--birth-date", "3/3/1845"),
+             "Birth date: \"3/3/1845\": write the month as a word"),
+            (("edit", "99", "--name", "X"), "There is no person 99."),
+        ]
+        for argv, message in cases:
+            self.assertIn(message, self.fails(*argv), argv)
+        self.assertIn("  Born  1845\n", self.ok("show", "1"))
+
+    def test_remove_a_parent(self):
+        self.ok("parents", "3", "--father", "4", "--mother", "5")
+        out = self.ok("parents", "3", "--remove-father")
+        self.assertTrue(out.startswith("Removed father Enoch Stokes (4).\n\n"))
+        page = self.ok("show", "3")
+        self.assertIn("Mother  5  Martha Parkes", page)
+        self.assertNotIn("Father", page)
+        self.assertNotIn("Edith", self.ok("show", "4"))
+
+    def test_remove_and_replace_parents_together(self):
+        self.ok("parents", "3", "--father", "4")
+        out = self.ok("parents", "3", "--remove-father", "--mother", "5")
+        self.assertTrue(out.startswith("Removed father Enoch Stokes (4).\n"))
+        self.assertIn("Parents\n  Mother  5  Martha Parkes\n", out)
+
+    def test_remove_parent_refusals(self):
+        self.assertIn("Edith Annie Parkes (3) has no father recorded.",
+                      self.fails("parents", "3", "--remove-father"))
+        self.assertIn("--father and --remove-father can't go together.",
+                      self.fails("parents", "3", "--father", "4",
+                                 "--remove-father"))
+
+    def test_marriage_to_an_ancestor_is_refused(self):
+        self.ok("parents", "1", "--mother", "2")
+        self.ok("parents", "3", "--father", "1")
+        self.assertIn(
+            "Joseph Hadley (1) is a descendant of Ann Round (2), so they "
+            "can't be married.",
+            self.fails("marriage", "--husband", "1", "--wife", "2"))
+        self.assertIn(
+            "Edith Annie Parkes (3) is a descendant of Joseph Hadley (1), so "
+            "they can't be married.",
+            self.fails("marriage", "--husband", "1", "--wife", "3"))
+
+    def test_remove_a_marriage(self):
+        self.ok("marriage", "--husband", "1", "--wife", "2", "--date", "1863")
+        out = self.ok("marriage", "--husband", "1", "--wife", "2", "--remove")
+        self.assertTrue(out.startswith(
+            "Removed the marriage of Joseph Hadley (1) and Ann Round (2).\n"))
+        self.assertNotIn("Wife", self.ok("show", "1"))
+        self.assertNotIn("Husband", self.ok("show", "2"))
+        self.assertIn("No marriage of Joseph Hadley (1) and Ann Round (2) is "
+                      "recorded.",
+                      self.fails("marriage", "--husband", "1", "--wife", "2",
+                                 "--remove"))
+
+    def test_clear_a_marriage_date_or_place(self):
+        self.ok("marriage", "--husband", "1", "--wife", "2", "--date", "1863",
+                "--place", "Sedgley")
+        out = self.ok("marriage", "--husband", "1", "--wife", "2",
+                      "--clear", "place")
+        self.assertTrue(out.startswith(
+            "Removed the place of the marriage of Joseph Hadley (1) and "
+            "Ann Round (2): Sedgley.\n"))
+        self.assertIn("  Married  1863\n", out)
+        self.ok("marriage", "--husband", "1", "--wife", "2", "--clear", "date")
+        self.assertIn("  Married\n", self.ok("show", "1"))
+
+    def test_marriage_correction_refusals(self):
+        cases = [
+            (("marriage", "--husband", "1", "--wife", "2", "--clear", "date"),
+             "is recorded, so there is nothing to clear."),
+            (("marriage", "--husband", "1", "--wife", "2", "--remove",
+              "--date", "1863"),
+             "--remove can't go with --date, --place or --clear."),
+            (("marriage", "--husband", "1", "--wife", "2", "--date", "1863",
+              "--clear", "date"),
+             "--date and --clear date can't go together."),
+            (("marriage", "--husband", "1", "--wife", "2", "--place", " "),
+             "The place is empty. To remove it, use --clear place."),
+        ]
+        for argv, message in cases:
+            self.assertIn(message, self.fails(*argv), argv)
+        self.assertNotIn("Wife", self.ok("show", "1"))
+
+    def test_remove_a_person_after_confirming(self):
+        self.ok("parents", "7", "--mother", "5")
+        self.ok("marriage", "--husband", "4", "--wife", "7")
+        out = self.ok("remove", "7", answer="y\n")
+        self.assertIn("Honora Sullivan\nPerson 7\n", out)
+        self.assertIn("The people above stay; only their links to "
+                      "Honora Sullivan are removed.\n", out)
+        self.assertTrue(out.endswith(
+            "Remove Honora Sullivan (7)? [y/N] Removed Honora Sullivan (7).\n"))
+        self.assertIn("There is no person 7.", self.fails("show", "7"))
+        self.assertNotIn("Honora", self.ok("show", "4"))
+        self.assertNotIn("Honora", self.ok("show", "5"))
+        self.assertIn("6  Honora Sullivan", self.ok("list"))
+
+    def test_remove_without_confirming_removes_nothing(self):
+        for answer in ("n\n", "\n", "", "maybe\n"):
+            out = self.ok("remove", "7", answer=answer)
+            self.assertTrue(out.endswith("Nothing removed.\n"), answer)
+        self.assertIn("Honora Sullivan", self.ok("show", "7"))
+
+    def test_remove_with_yes_does_not_ask(self):
+        out = self.ok("remove", "7", "--yes")
+        self.assertNotIn("[y/N]", out)
+        self.assertTrue(out.endswith("Removed Honora Sullivan (7).\n"))
+
+    def test_removed_numbers_are_not_reused(self):
+        self.ok("remove", "7", "--yes")
+        self.assertTrue(self.ok("add", "Honora Sullivan").startswith(
+            "Added person 8."))
+        self.assertIn("There is no person 7.", self.fails("show", "7"))
+        self.assertIn("There is no person 99.",
+                      self.fails("remove", "99", "--yes"))
+
+
 class UpgradeTest(KindredTestCase):
 
     def test_first_format_database_is_upgraded_and_kept(self):
@@ -422,6 +601,8 @@ class UpgradeTest(KindredTestCase):
         page = self.ok("parents", "--db", self.db, "1", "--mother", "2")
         self.assertIn("Born  Mar 1845", page)
         self.assertIn("Mother  2  Mary Ann Round", page)
+        self.assertTrue(self.ok("add", "--db", self.db, "Ann Briggs")
+                        .startswith("Added person 3."))
         conn = sqlite3.connect(self.db)
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],
                          db.SCHEMA_VERSION)

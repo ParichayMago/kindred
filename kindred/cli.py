@@ -19,9 +19,10 @@ class UsageError(Exception):
     pass
 
 
-def main(argv=None, out=sys.stdout, err=sys.stderr):
+def main(argv=None, out=sys.stdout, err=sys.stderr, inp=sys.stdin):
     parser = _parser()
     args = parser.parse_args(argv)
+    args.input = inp
     try:
         args.run(args, out)
     except (UsageError, db.DatabaseError) as e:
@@ -66,17 +67,56 @@ def _parser():
     show.add_argument("id", type=int, help="the person's number")
     show.set_defaults(run=_show)
 
+    edit = commands.add_parser(
+        "edit", parents=[db_option],
+        help="correct a person's name, dates or places",
+        description="Correct a person's name, or the date or place of their "
+                    "birth or death. Anything you don't give is kept.",
+        epilog=f"Dates can be written like {EXAMPLES}. "
+               f"Example: kindred edit 9 --birth-date \"3 Mar 1871\" "
+               f"--clear death-place")
+    edit.add_argument("id", type=int, help="the person's number")
+    edit.add_argument("--name", help="the corrected name")
+    for kind in db.EVENT_KINDS:
+        edit.add_argument(f"--{kind}-date", metavar="DATE",
+                          help=f"date of {kind}")
+        edit.add_argument(f"--{kind}-place", metavar="PLACE",
+                          help=f"place of {kind}")
+    edit.add_argument(
+        "--clear", action="append", default=[], metavar="WHAT",
+        choices=[f"{kind}-{part}" for kind in db.EVENT_KINDS
+                 for part in ("date", "place")],
+        help="remove a date or place that shouldn't be there: birth-date, "
+             "birth-place, death-date or death-place (can be given more "
+             "than once)")
+    edit.set_defaults(run=_edit)
+
+    remove = commands.add_parser(
+        "remove", parents=[db_option], help="remove a person",
+        description="Remove a person, with their birth and death and their "
+                    "links to parents, children and spouses. The people they "
+                    "are linked to stay. Their page is shown and you are "
+                    "asked to confirm first. Their number is not reused.")
+    remove.add_argument("id", type=int, help="the person's number")
+    remove.add_argument("--yes", action="store_true",
+                        help="don't ask to confirm")
+    remove.set_defaults(run=_remove)
+
     parents = commands.add_parser(
         "parents", parents=[db_option], help="say who a person's parents are",
         description="Record a person's father, mother or both. Giving a "
                     "different father or mother later replaces the one "
                     "recorded.",
-        epilog="Example: kindred parents 14 --father 24 --mother 25")
+        epilog="Examples: kindred parents 14 --father 24 --mother 25; "
+               "kindred parents 9 --remove-father")
     parents.add_argument("id", type=int, help="the child's number")
     parents.add_argument("--father", type=int, metavar="NUMBER",
                          help="the father's number")
     parents.add_argument("--mother", type=int, metavar="NUMBER",
                          help="the mother's number")
+    for role in db.ROLES:
+        parents.add_argument(f"--remove-{role}", action="store_true",
+                             help=f"take off the {role} recorded")
     parents.set_defaults(run=_parents)
 
     marriage = commands.add_parser(
@@ -84,8 +124,9 @@ def _parser():
         description="Record a marriage, with its date and place if known. "
                     "Running it again for the same couple changes the date "
                     "or place given.",
-        epilog="Example: kindred marriage --husband 24 --wife 25 "
-               "--date \"25 Dec 1863\" --place Sedgley")
+        epilog="Examples: kindred marriage --husband 24 --wife 25 "
+               "--date \"25 Dec 1863\" --place Sedgley; "
+               "kindred marriage --husband 38 --wife 36 --remove")
     marriage.add_argument("--husband", type=int, metavar="NUMBER",
                           required=True, help="the husband's number")
     marriage.add_argument("--wife", type=int, metavar="NUMBER",
@@ -94,6 +135,11 @@ def _parser():
                           help="date of the marriage")
     marriage.add_argument("--place", metavar="PLACE",
                           help="place of the marriage")
+    marriage.add_argument(
+        "--clear", action="append", default=[], choices=["date", "place"],
+        metavar="WHAT", help="remove the date or place recorded")
+    marriage.add_argument("--remove", action="store_true",
+                          help="remove the marriage itself")
     marriage.set_defaults(run=_marriage)
 
     people = commands.add_parser(
@@ -167,43 +213,145 @@ def _show(args, out):
     _print_page(person, out)
 
 
+def _edit(args, out):
+    name = None
+    if args.name is not None:
+        name = " ".join(args.name.split())
+        if not name:
+            raise UsageError("The name is empty.")
+    dates, places = {}, {}
+    for kind in db.EVENT_KINDS:
+        for part, values, read in (
+                ("date", dates, lambda text, k=kind: _date_option(
+                    text, f"{k.capitalize()} date")),
+                ("place", places, _place_option)):
+            text = getattr(args, f"{kind}_{part}")
+            if text is None:
+                continue
+            if f"{kind}-{part}" in args.clear:
+                raise UsageError(f"--{kind}-{part} and --clear {kind}-{part} "
+                                 f"can't go together.")
+            if not text.strip():
+                raise UsageError(f"The {kind} {part} is empty. To remove it, "
+                                 f"use --clear {kind}-{part}.")
+            values[kind] = read(text)
+    clear = {tuple(what.split("-")) for what in args.clear}
+    if name is None and not dates and not places and not clear:
+        raise UsageError("Give what to change: --name, --birth-date, "
+                         "--birth-place, --death-date, --death-place or "
+                         "--clear.")
+
+    conn = db.open_existing(_db_path(args))
+    changes = db.update_person(conn, args.id, name, dates, places, clear)
+    person = db.get_person(conn, args.id)
+    conn.close()
+    if not changes:
+        print(f"Nothing changed: {person} was already recorded like this.",
+              file=out)
+    for what, old, new in changes:
+        print(_change(what, old, new), file=out)
+    print(file=out)
+    _print_page(person, out)
+
+
+def _remove(args, out):
+    conn = db.open_existing(_db_path(args))
+    try:
+        person = db.get_person(conn, args.id)
+        if person is None:
+            raise UsageError(f"There is no person {args.id}.")
+        _print_page(person, out)
+        print(file=out)
+        if person.parents or person.children or person.marriages:
+            print("The people above stay; only their links to "
+                  f"{person.name} are removed.", file=out)
+        if not args.yes:
+            out.write(f"Remove {person}? [y/N] ")
+            out.flush()
+            answer = args.input.readline()
+            if not answer.endswith("\n"):
+                print(file=out)
+            if answer.strip().lower() not in ("y", "yes"):
+                print("Nothing removed.", file=out)
+                return
+        db.remove_person(conn, person.id)
+    finally:
+        conn.close()
+    print(f"Removed {person}.", file=out)
+
+
 def _parents(args, out):
     given = {role: getattr(args, role) for role in db.ROLES
              if getattr(args, role) is not None}
-    if not given:
-        raise UsageError("Give --father NUMBER, --mother NUMBER or both.")
+    remove = [role for role in db.ROLES if getattr(args, f"remove_{role}")]
+    for role in remove:
+        if role in given:
+            raise UsageError(f"--{role} and --remove-{role} can't go "
+                             f"together.")
+    if not given and not remove:
+        raise UsageError("Give --father NUMBER, --mother NUMBER or both, or "
+                         "--remove-father or --remove-mother.")
     conn = db.open_existing(_db_path(args))
-    replaced = db.set_parents(conn, args.id, given)
+    replaced = db.set_parents(conn, args.id, given, remove)
     person = db.get_person(conn, args.id)
     conn.close()
     for role, previous in replaced.items():
-        print(f"Replaced {role} {previous} with {person.parents[role]}.",
-              file=out)
+        if role in remove:
+            print(f"Removed {role} {previous}.", file=out)
+        else:
+            print(f"Replaced {role} {previous} with {person.parents[role]}.",
+                  file=out)
     if replaced:
         print(file=out)
     _print_page(person, out)
 
 
 def _marriage(args, out):
+    if args.remove and (args.date or args.place or args.clear):
+        raise UsageError("--remove can't go with --date, --place or --clear.")
+    for what in args.clear:
+        if getattr(args, what) is not None:
+            raise UsageError(f"--{what} and --clear {what} can't go together.")
+    for what in ("date", "place"):
+        text = getattr(args, what)
+        if text is not None and not text.strip():
+            raise UsageError(f"The {what} is empty. To remove it, use "
+                             f"--clear {what}.")
     date = _date_option(args.date, "Marriage date")
     place = _place_option(args.place)
     conn = db.open_existing(_db_path(args))
-    changes = db.set_marriage(conn, args.husband, args.wife, date, place)
+    if args.remove:
+        husband, wife = db.remove_marriage(conn, args.husband, args.wife)
+        husband = db.get_person(conn, husband.id)
+        conn.close()
+        print(f"Removed the marriage of {husband} and {wife}.\n", file=out)
+        _print_page(husband, out)
+        return
+
+    changes = db.set_marriage(conn, args.husband, args.wife, date, place,
+                              set(args.clear))
     husband = db.get_person(conn, args.husband)
     conn.close()
     wife = next(m.spouse for m in husband.marriages
                 if m.spouse.id == args.wife)
+    of = f" of the marriage of {husband} and {wife}"
     if changes is None:
         print(f"Recorded the marriage of {husband} and {wife}.", file=out)
     elif not changes:
-        print(f"The marriage of {husband} and {wife} was already recorded "
-              f"like this.", file=out)
+        print(f"Nothing changed: the marriage of {husband} and {wife} was "
+              f"already recorded like this.", file=out)
     for what, old, new in changes or ():
-        old = old or "not recorded"
-        print(f"Changed the {what} of the marriage of {husband} and {wife} "
-              f"from {old} to {new}.", file=out)
+        print(_change(what + of, old, new), file=out)
     print(file=out)
     _print_page(husband, out)
+
+
+def _change(what, old, new):
+    if old is None:
+        return f"Added the {what}: {new}."
+    if new is None:
+        return f"Removed the {what}: {old}."
+    return f"Changed the {what} from {old} to {new}."
 
 
 def _list(args, out):

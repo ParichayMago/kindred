@@ -86,8 +86,9 @@ that parent, and children whose other parent isn't recorded come at the end:
         52  Lucy Hadley  b. 1852
 
 Kindred refuses links that can't be right: someone as their own parent or
-ancestor, or one person in both a man's role (father, husband) and a woman's
-role (mother, wife). When it refuses, nothing is changed.
+ancestor, someone married to their own ancestor, or one person in both a man's
+role (father, husband) and a woman's role (mother, wife). When it refuses,
+nothing is changed.
 
 `kindred list` shows everyone with their numbers and the years they were born
 and died, sorted by surname and then oldest first, so each family sits
@@ -106,6 +107,34 @@ word of the name, skipping Jr, Sr, II, III and IV and keeping particles such as
 "van der" or "Le" with it. People with no birth date come after the rest of
 their surname, and people with a one-word name such as "Mary" come at the very
 end.
+
+## Corrections
+
+Each of these says what it changed and shows the page afterwards.
+
+Correct a person's name, dates or places. Anything you leave out is kept;
+`--clear` removes a date or place that shouldn't be there (`birth-date`,
+`birth-place`, `death-date` or `death-place`, as many times as needed):
+
+    kindred edit 9 --name "Edith Annie Parkes" --birth-date "3 Mar 1871"
+    kindred edit 9 --clear death-date --clear death-place
+
+Take off a parent who shouldn't be there:
+
+    kindred parents 9 --remove-father
+
+Remove a marriage, or clear its date or place:
+
+    kindred marriage --husband 38 --wife 36 --remove
+    kindred marriage --husband 24 --wife 25 --clear place
+
+Remove a person, such as someone added twice. Kindred shows their page and asks
+before removing anything; `--yes` skips the question. Their birth, death and
+links to parents, children and spouses go with them, but the people they were
+linked to stay. A removed person's number is never given to anyone else, so a
+number in your notes can't come to mean someone new:
+
+    kindred remove 67
 
 ## Dates
 
