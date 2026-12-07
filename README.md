@@ -147,6 +147,43 @@ is shown each time, but their ancestors only the first time, marked
 "(ancestors shown above)" after that. Like `show`, `ancestors` takes a name
 as well as a number.
 
+## Descendants
+
+Set out everyone descended from a person: their children, grandchildren and
+so on, as far down as they are recorded, numbered by generation and each with
+the years they were born and died. Under each person come their husbands or
+wives, with the year they married, and under each of those the children they
+had together, oldest first, so the families of two marriages are kept apart:
+
+    kindred descendants 1
+
+    1 William Hadley (1)  1815–1880
+      + Hannah Bate (2)  b. 1818  m. 1840
+        2 William Hadley (3)  abt 1842–1900
+          + Mary Ann Round (4)  1840–1870  m. 1863
+            3 Ann Hadley (5)  b. 1865
+          + Emma Bate (6)  b. 1840  m. 1874
+            3 Thomas Hadley (7)  1875–1940
+              + Ellen Whitehouse (10)  1872–1950  m. 1898
+                4 Lucy Hadley (11)  b. 1899
+                4 Harold Hadley (12)  b. 1902
+                  + Edith Parkes (13)  m. date not recorded
+                  + Mother not recorded
+                    5 Jane Hadley (14)  b. 1930
+        2 Sarah Hadley (8)  b. 1845
+          + Joseph Whitehouse (9)  b. 1843  m. abt 1870
+            3 Ellen Whitehouse (10)  1872–1950
+              + Thomas Hadley (7)  1875–1940  m. 1898
+                Their children are set out above, under Thomas Hadley (7), generation 3.
+
+The other parent of children whose parents have no marriage recorded is shown
+with "no marriage recorded", and children whose other parent isn't recorded
+come last, under "Mother not recorded" or "Father not recorded". When a
+husband and wife are both descended from the person, as when cousins marry,
+their children are set out under whichever of them comes first, and the second
+time the reader is pointed back to them. `descendants` takes a name as well as
+a number.
+
 ## Finding people
 
 Find people by any part of their name. Capitals, accents and apostrophes don't

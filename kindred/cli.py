@@ -94,6 +94,24 @@ def _parser():
         help="the person's number, or all or part of their name")
     ancestors.set_defaults(run=_ancestors)
 
+    descendants = commands.add_parser(
+        "descendants", parents=[db_option],
+        help="set out everyone descended from a person",
+        description="Set out a person's children, grandchildren and so on, "
+                    "as far down as they are recorded, numbered by "
+                    "generation, with the years each was born and died. "
+                    "Under each person come their husbands or wives, with "
+                    "the year they married, and under each the children "
+                    "they had together. A family descended by two lines is "
+                    "set out the first time and pointed to the second. "
+                    "Choose the person by number or name, as with show.",
+        epilog="Examples: kindred descendants 35; "
+               "kindred descendants william hadley")
+    descendants.add_argument(
+        "who", nargs="+", metavar="NUMBER or NAME",
+        help="the person's number, or all or part of their name")
+    descendants.set_defaults(run=_descendants)
+
     find = commands.add_parser(
         "find", parents=[db_option], help="find people by name or place",
         description="Find people whose name matches, or with --place, "
@@ -428,7 +446,7 @@ def _chart(person, shown):
     Someone already in the chart by another line is shown again, but their
     ancestors aren't repeated.
     """
-    label = f"{person}  {_lifespan(person)}".rstrip()
+    label = _named(person)
     if person.id in shown or not person.parents:
         if person.parents:
             label += "  (ancestors shown above)"
@@ -453,6 +471,64 @@ def _chart_branch(person, role, shown, prefixes):
     before, here, after = prefixes
     return [(before if i < at else here if i == at else after) + line
             for i, line in enumerate(lines)]
+
+
+def _descendants(args, out):
+    conn = db.open_existing(_db_path(args))
+    try:
+        person_id = _chosen_person(conn, args.who, "descendants", out)
+        if person_id is None:
+            return
+        person = db.get_descendants(conn, person_id)
+    finally:
+        conn.close()
+    if not person.children:
+        print(f"No children are recorded for {person}.", file=out)
+        return
+    for line in _descendant_lines(person, 1, "", {}):
+        print(line, file=out)
+
+
+def _descendant_lines(person, generation, indent, set_out):
+    """The lines setting out a person and their descendants: the person,
+    then each husband, wife or other parent of their children, with the
+    children they had together beneath, and theirs beneath them.
+
+    set_out has each couple whose children are already set out, with the
+    person and generation they were set out under, so that a couple who both
+    descend from the person at the top have their children set out once.
+    """
+    lines = [f"{indent}{generation} {_named(person)}"]
+    for family in _families(person):
+        partner = family.partner
+        if partner is None:
+            lines.append(f"{indent}  + {family.partner_role.capitalize()} "
+                         f"not recorded")
+        elif family.marriage:
+            date = family.marriage.date
+            married = f"m. {date.year_text}" if date else \
+                "m. date not recorded"
+            lines.append(f"{indent}  + {_named(partner)}  {married}")
+        else:
+            lines.append(f"{indent}  + {_named(partner)}  no marriage "
+                         f"recorded")
+        couple = frozenset((person.id, partner.id)) if partner else None
+        if couple in set_out and family.children:
+            first, first_generation = set_out[couple]
+            lines.append(f"{indent}    Their children are set out above, "
+                         f"under {first}, generation {first_generation}.")
+            continue
+        if couple:
+            set_out[couple] = (person, generation)
+        for child in sorted(family.children, key=_oldest_first):
+            lines += _descendant_lines(child, generation + 1, indent + "    ",
+                                       set_out)
+    return lines
+
+
+def _named(person):
+    """A person's name and number, and their years."""
+    return f"{person}  {_lifespan(person)}".rstrip()
 
 
 def _find(args, out):
@@ -1084,7 +1160,9 @@ class _Family:
         return (2,)
 
 
-def _print_families(person, out):
+def _families(person):
+    """The person's spouses and the other parents of their children, each
+    with the children they had together, in order."""
     families = {}
     for marriage in person.marriages:
         families[marriage.spouse.id] = _Family(
@@ -1097,8 +1175,11 @@ def _print_families(person, out):
         if key not in families:
             families[key] = _Family(other, other_role)
         families[key].children.append(child)
+    return sorted(families.values(), key=lambda f: f.order)
 
-    for family in sorted(families.values(), key=lambda f: f.order):
+
+def _print_families(person, out):
+    for family in _families(person):
         print(file=out)
         if family.partner:
             partner = family.partner

@@ -339,6 +339,106 @@ class AncestorsTest(KindredTestCase):
             "    └── Mary Round (10)  (ancestors shown above)\n")
 
 
+class DescendantsTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("William Hadley", "--birth-date", "1815",
+                 "--death-date", "1880"),                             # 1
+                ("Hannah Bate", "--birth-date", "1818"),              # 2
+                ("William Hadley", "--birth-date", "about 1842",
+                 "--death-date", "1900"),                             # 3
+                ("Mary Ann Round", "--birth-date", "1840",
+                 "--death-date", "1870"),                             # 4
+                ("Ann Hadley", "--birth-date", "1865"),               # 5
+                ("Emma Bate", "--birth-date", "1840"),                # 6
+                ("Thomas Hadley", "--birth-date", "1875",
+                 "--death-date", "1940"),                             # 7
+                ("Sarah Hadley", "--birth-date", "1845"),             # 8
+                ("Joseph Whitehouse", "--birth-date", "1843"),        # 9
+                ("Ellen Whitehouse", "--birth-date", "1872",
+                 "--death-date", "1950"),                             # 10
+                ("Lucy Hadley", "--birth-date", "1899"),              # 11
+                ("Harold Hadley", "--birth-date", "1902"),            # 12
+                ("Edith Parkes",),                                    # 13
+                ("Jane Hadley", "--birth-date", "1930")]:             # 14
+            self.ok("add", *argv)
+        for argv in [
+                ("--husband", "1", "--wife", "2", "--date", "1840"),
+                ("--husband", "3", "--wife", "4", "--date", "25 Dec 1863"),
+                ("--husband", "3", "--wife", "6", "--date", "1874"),
+                ("--husband", "9", "--wife", "8", "--date", "about 1870"),
+                ("--husband", "7", "--wife", "10", "--date", "1898"),
+                ("--husband", "12", "--wife", "13")]:
+            self.ok("marriage", *argv)
+        for child, father, mother in [
+                ("3", "1", "2"), ("8", "1", "2"), ("5", "3", "4"),
+                ("7", "3", "6"), ("10", "9", "8"), ("11", "7", "10"),
+                ("12", "7", "10")]:
+            self.ok("parents", child, "--father", father, "--mother", mother)
+        self.ok("parents", "14", "--father", "12")
+
+    def test_generation_by_generation_with_each_marriage_apart(self):
+        # Thomas (7) and Ellen (10) are cousins, so their children come down
+        # from William (1) through both of them.
+        self.assertEqual(
+            self.ok("descendants", "1"),
+            "1 William Hadley (1)  1815\u20131880\n"
+            "  + Hannah Bate (2)  b. 1818  m. 1840\n"
+            "    2 William Hadley (3)  abt 1842\u20131900\n"
+            "      + Mary Ann Round (4)  1840\u20131870  m. 1863\n"
+            "        3 Ann Hadley (5)  b. 1865\n"
+            "      + Emma Bate (6)  b. 1840  m. 1874\n"
+            "        3 Thomas Hadley (7)  1875\u20131940\n"
+            "          + Ellen Whitehouse (10)  1872\u20131950  m. 1898\n"
+            "            4 Lucy Hadley (11)  b. 1899\n"
+            "            4 Harold Hadley (12)  b. 1902\n"
+            "              + Edith Parkes (13)  m. date not recorded\n"
+            "              + Mother not recorded\n"
+            "                5 Jane Hadley (14)  b. 1930\n"
+            "    2 Sarah Hadley (8)  b. 1845\n"
+            "      + Joseph Whitehouse (9)  b. 1843  m. abt 1870\n"
+            "        3 Ellen Whitehouse (10)  1872\u20131950\n"
+            "          + Thomas Hadley (7)  1875\u20131940  m. 1898\n"
+            "            Their children are set out above, under Thomas "
+            "Hadley (7), generation 3.\n")
+
+    def test_only_the_descendants_are_shown(self):
+        self.assertEqual(
+            self.ok("descendants", "10"),
+            "1 Ellen Whitehouse (10)  1872\u20131950\n"
+            "  + Thomas Hadley (7)  1875\u20131940  m. 1898\n"
+            "    2 Lucy Hadley (11)  b. 1899\n"
+            "    2 Harold Hadley (12)  b. 1902\n"
+            "      + Edith Parkes (13)  m. date not recorded\n"
+            "      + Mother not recorded\n"
+            "        3 Jane Hadley (14)  b. 1930\n")
+
+    def test_parents_who_did_not_marry(self):
+        self.ok("add", "John Kelly")                                  # 15
+        self.ok("add", "Mary Kelly", "--birth-date", "1921")          # 16
+        self.ok("parents", "16", "--father", "15", "--mother", "11")
+        self.assertIn("  + John Kelly (15)  no marriage recorded\n"
+                      "    2 Mary Kelly (16)  b. 1921\n",
+                      self.ok("descendants", "11"))
+
+    def test_by_name(self):
+        self.assertEqual(self.ok("descendants", "ellen"),
+                         self.ok("descendants", "10"))
+        out = self.ok("descendants", "hadley")
+        self.assertIn("Choose one by number, e.g. kindred descendants", out)
+
+    def test_no_children_recorded(self):
+        self.assertEqual(self.ok("descendants", "14"),
+                         "No children are recorded for Jane Hadley (14).\n")
+
+    def test_unknown_person(self):
+        self.assertIn("no person 99", self.fails("descendants", "99"))
+
+
 class MarriageTest(KindredTestCase):
 
     def setUp(self):

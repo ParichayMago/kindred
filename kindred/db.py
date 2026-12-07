@@ -481,6 +481,47 @@ def get_ancestors(conn, person_id):
     return people[person_id]
 
 
+def get_descendants(conn, person_id):
+    """A person with their children, and their children's children, as far
+    down as they are recorded, each with their events and marriages and with
+    both of their recorded parents. Everyone appears once, as one Person, so
+    a child of two descendants is the same Person under each parent.
+    Marriages come without their citations, in no set order.
+    """
+    descendants = (
+        "WITH RECURSIVE descendant(id) AS ("
+        "  SELECT ?"
+        "  UNION"
+        "  SELECT parent.child_id FROM parent"
+        "  JOIN descendant ON parent.parent_id = descendant.id)"
+        " SELECT id FROM descendant")
+    parents = conn.execute(
+        f"SELECT child_id, role, parent_id FROM parent"
+        f" WHERE child_id IN ({descendants}) AND child_id != ?",
+        (person_id, person_id)).fetchall()
+    marriages = conn.execute(
+        f"SELECT husband_id, wife_id, date, place FROM marriage"
+        f" WHERE husband_id IN ({descendants})"
+        f" OR wife_id IN ({descendants})", (person_id, person_id)).fetchall()
+    wanted = {person_id} | {row[0] for row in parents}
+    wanted |= {row[2] for row in parents}
+    wanted |= {row[0] for row in marriages} | {row[1] for row in marriages}
+    people = _load(conn, list(wanted))
+    if person_id not in people:
+        return None
+
+    for child_id, role, parent_id in parents:
+        child, parent = people[child_id], people[parent_id]
+        child.parents[role] = parent
+        parent.children.append(child)
+    for husband_id, wife_id, date, place in marriages:
+        husband, wife = people[husband_id], people[wife_id]
+        date = parse_date(date) if date else None
+        husband.marriages.append(Marriage(wife, "wife", date, place))
+        wife.marriages.append(Marriage(husband, "husband", date, place))
+    return people[person_id]
+
+
 def list_people(conn):
     """Everyone, with their events, in the order they were added."""
     people = {row[0]: Person(*row) for row in conn.execute(
