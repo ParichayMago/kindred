@@ -1029,86 +1029,127 @@ class SourceTest(KindredTestCase):
         self.assertIn("Mother  2  Mary Ann Round  b. abt 1818",
                       self.ok("show", "1"))
 
-        out = self.ok("cite", "2", "birth", "--source", "1", "--believe")
+        out = self.ok("cite", "2", "birth", "--source", "1", "--believe",
+                      "date")
         self.assertEqual(out,
                          "Believed source 1 (1851 census of Sedgley) for the "
-                         "birth of Mary Ann Round (2).\n"
+                         "date of the birth of Mary Ann Round (2).\n"
                          "Changed the birth date from about 1818 to about "
                          "1819.\n"
                          "\n" + self.ok("show", "2"))
         self.assertIn("  Born          about 1819\n"
-                      "    \u2713 Source 1  about 1819  1851 census of "
+                      "      Source 1  about 1819 \u2713  1851 census of "
                       "Sedgley, " + self.CENSUS_REF + "\n", out)
         self.assertIn("Mother  2  Mary Ann Round  b. abt 1819",
                       self.ok("show", "1"))
         self.assertIn("2  Mary Ann Round  abt 1819", self.ok("list"))
         self.assertTrue(self.ok("cite", "2", "birth", "--source", "1",
-                                "--believe").startswith("Nothing changed"))
+                                "--believe", "date")
+                        .startswith("Nothing changed"))
 
-    def test_believing_another_source_instead(self):
+    def test_date_from_one_source_and_place_from_another(self):
         self.cite_three_censuses()
-        self.ok("cite", "1", "birth", "--source", "4", "--believe")
-        out = self.ok("cite", "1", "birth", "--source", "1", "--believe")
+        out = self.ok("cite", "1", "birth", "--source", "5", "--believe",
+                      "date")
         self.assertTrue(out.startswith(
-            "Believed source 1 (1851 census of Sedgley) for the birth of "
-            "William Hadley (1), instead of source 4 (1861 census of "
-            "Sedgley).\n"
-            "Changed the birth date from about 1843 to about 1842.\n"
+            "Believed source 5 (Death certificate) for the date of the birth "
+            "of William Hadley (1).\n"
+            "Changed the birth date from about 1842 to about 1841.\n\n"))
+        out = self.ok("cite", "1", "birth", "--source", "1", "--believe",
+                      "place")
+        self.assertTrue(out.startswith(
+            "Believed source 1 (1851 census of Sedgley) for the place of the "
+            "birth of William Hadley (1).\n"
             "Changed the birth place from Sedgley to Sedgley, "
             "Staffordshire.\n\n"))
-        self.assertEqual(out.count("\u2713"), 1)
-        self.assertIn("\u2713 Source 1", out)
+        self.assertIn("  Born          about 1841    Sedgley, Staffordshire\n"
+                      "      Source 1  about 1842    Sedgley, Staffordshire "
+                      "\u2713  1851 census of Sedgley, " + self.CENSUS_REF +
+                      "\n"
+                      "      Source 4  about 1843    Sedgley                 "
+                      "  1861 census of Sedgley, RG 9/1985\n"
+                      "      Source 5  about 1841 \u2713                     "
+                      "       Death certificate\n", out)
 
-    def test_believing_keeps_what_the_source_does_not_give(self):
+        # Putting back a place no source is believed for keeps the date's.
+        out = self.ok("edit", "1", "--birth-place", "Coseley, Staffordshire")
+        self.assertTrue(out.startswith(
+            "Changed the birth place from Sedgley, Staffordshire to Coseley, "
+            "Staffordshire.\n"
+            "The birth place no longer follows source 1 (1851 census of "
+            "Sedgley), which gives Sedgley, Staffordshire.\n\n"))
+        self.assertEqual(out.count("\u2713"), 1)
+        self.assertIn("about 1841 \u2713", out)
+
+        out = self.ok("edit", "1", "--birth-date", "Feb 1842")
+        self.assertIn("The birth date no longer follows source 5 (Death "
+                      "certificate), which gives about 1841.\n", out)
+        self.assertNotIn("\u2713", out)
+
+    def test_believing_date_and_place_together_and_another_instead(self):
         self.cite_three_censuses()
-        out = self.ok("cite", "1", "birth", "--source", "5", "--believe")
-        self.assertIn("Changed the birth date from about 1842 to about 1841.",
-                      out)
-        self.assertIn("  Born          about 1841  Sedgley\n", out)
+        out = self.ok("cite", "1", "birth", "--source", "4",
+                      "--believe", "date", "--believe", "place")
+        self.assertTrue(out.startswith(
+            "Believed source 4 (1861 census of Sedgley) for the date and "
+            "place of the birth of William Hadley (1).\n"
+            "Changed the birth date from about 1842 to about 1843.\n\n"))
+        self.assertIn("about 1843 \u2713  Sedgley \u2713", out)
+        out = self.ok("cite", "1", "birth", "--source", "1",
+                      "--believe", "place")
+        self.assertTrue(out.startswith(
+            "Believed source 1 (1851 census of Sedgley) for the place of the "
+            "birth of William Hadley (1), instead of source 4 (1861 census of "
+            "Sedgley).\n"
+            "Changed the birth place from Sedgley to Sedgley, "
+            "Staffordshire.\n\n"))
+        self.assertIn("Sedgley, Staffordshire \u2713", out)
+        self.assertIn("about 1843 \u2713", out)
+        self.assertEqual(out.count("\u2713"), 2)
+
+    def test_believe_needs_to_say_what_for(self):
+        self.cite_three_censuses()
+        self.assertIn("Say what you believe source 1 for: --believe date, "
+                      "--believe place, or both.",
+                      self.fails("cite", "1", "birth", "--source", "1",
+                                 "--believe"))
 
     def test_correcting_what_the_believed_source_gives(self):
         self.cite_three_censuses()
-        self.ok("cite", "1", "birth", "--source", "4", "--believe")
+        self.ok("cite", "1", "birth", "--source", "4", "--believe", "date")
         out = self.ok("cite", "1", "birth", "--source", "4",
-                      "--date", "about 1844")
+                      "--date", "about 1844", "--place", "Coseley")
         self.assertTrue(out.startswith(
             "Changed the date source 4 gives for the birth of William Hadley "
             "(1) from about 1843 to about 1844.\n"
+            "Changed the place source 4 gives for the birth of William Hadley "
+            "(1) from Sedgley to Coseley.\n"
             "Changed the birth date from about 1843 to about 1844.\n\n"))
-        self.assertIn("Source 4 is the one you believe for the birth of "
-                      "William Hadley (1), so it has to give a date or place",
+        self.assertIn("  Born          about 1844    Sedgley\n", out)
+        self.assertIn("Source 4 is the one you believe for the date of the "
+                      "birth of William Hadley (1), so it has to give one.",
                       self.fails("cite", "1", "birth", "--source", "4",
-                                 "--clear", "date", "--clear", "place"))
-
-    def test_changing_the_fact_stops_it_following_the_source(self):
-        self.cite_three_censuses()
-        self.ok("cite", "1", "birth", "--source", "5", "--believe")
-        # The death certificate gives no place, so a new place still agrees.
-        out = self.ok("edit", "1", "--birth-place", "Coseley")
-        self.assertIn("\u2713 Source 5", out)
-        out = self.ok("edit", "1", "--birth-date", "Feb 1842")
-        self.assertTrue(out.startswith(
-            "Changed the birth date from about 1841 to Feb 1842.\n"
-            "The birth no longer follows source 5 (Death certificate), which "
-            "gives about 1841.\n\n"))
-        self.assertNotIn("\u2713", out)
+                                 "--clear", "date"))
+        self.ok("cite", "1", "birth", "--source", "4", "--clear", "place")
 
     def test_changing_a_marriage_stops_it_following_the_source(self):
         out = self.ok("cite", "3", "marriage", "--source", "3",
                       "--ref", "entry 41", "--date", "26 Dec 1863",
-                      "--place", "St Giles, Sedgley", "--believe")
+                      "--place", "St Giles, Sedgley", "--believe", "date")
         self.assertIn("Changed the marriage date from 25 Dec 1863 to 26 Dec "
-                      "1863.\nChanged the marriage place from Sedgley to St "
-                      "Giles, Sedgley.\n", out)
-        self.assertIn("  Married       26 Dec 1863  St Giles, Sedgley\n"
-                      "    \u2713 Source 3  26 Dec 1863  St Giles, Sedgley"
+                      "1863.\n\n", out)
+        self.assertIn("  Married       26 Dec 1863    Sedgley\n"
+                      "      Source 3  26 Dec 1863 \u2713  St Giles, Sedgley"
                       "  St Giles marriage register, entry 41\n",
                       self.ok("show", "2"))
         out = self.ok("marriage", "--husband", "3", "--wife", "2",
                       "--clear", "place")
-        self.assertIn("The marriage no longer follows source 3 (St Giles "
-                      "marriage register), which gives 26 Dec 1863, St "
-                      "Giles, Sedgley.\n", out)
+        self.assertNotIn("no longer follows", out)
+        self.assertIn("26 Dec 1863 \u2713", out)
+        out = self.ok("marriage", "--husband", "3", "--wife", "2",
+                      "--date", "1863")
+        self.assertIn("The marriage date no longer follows source 3 (St Giles "
+                      "marriage register), which gives 26 Dec 1863.\n", out)
         self.assertNotIn("\u2713", out)
 
     def test_believing_a_source_can_record_the_fact(self):
@@ -1116,30 +1157,35 @@ class SourceTest(KindredTestCase):
                       self.fails("cite", "1", "death", "--source", "1",
                                  "--date", "Mar 1880"))
         out = self.ok("cite", "1", "death", "--source", "1",
-                      "--date", "Mar 1880", "--place", "Dudley", "--believe")
+                      "--date", "Mar 1880", "--place", "Dudley",
+                      "--believe", "date")
         self.assertTrue(out.startswith(
             "Cited source 1 (1851 census of Sedgley) for the death of "
             "William Hadley (1).\n"
-            "Believed source 1 (1851 census of Sedgley) for the death of "
-            "William Hadley (1).\n"
-            "Added the death date: Mar 1880.\n"
-            "Added the death place: Dudley.\n\n"))
-        self.assertIn("  Died          Mar 1880    Dudley\n"
-                      "    \u2713 Source 1  Mar 1880    Dudley", out)
+            "Believed source 1 (1851 census of Sedgley) for the date of the "
+            "death of William Hadley (1).\n"
+            "Added the death date: Mar 1880.\n\n"))
+        self.assertIn("  Died          Mar 1880\n"
+                      "      Source 1  Mar 1880 \u2713  Dudley", out)
 
     def test_believe_refusals(self):
-        self.ok("cite", "1", "birth", "--source", "1", "--ref", "page 14")
+        self.ok("cite", "1", "birth", "--source", "1", "--ref", "page 14",
+                "--date", "1842")
         self.ok("cite", "1", "birth", "--source", "1", "--ref", "page 15")
         for argv, message in [
                 (("1", "birth", "--source", "1", "--ref", "page 14",
-                  "--believe"),
-                 "Source 1 doesn't give a date or place for the birth of "
-                 "William Hadley (1). Say what it gives with --date or "
-                 "--place."),
+                  "--believe", "place"),
+                 "Source 1 doesn't give a place for the birth of William "
+                 "Hadley (1). Say what it gives with --place."),
+                (("1", "birth", "--source", "1", "--ref", "page 15",
+                  "--believe", "date"),
+                 "Source 1 doesn't give a date for the birth of William "
+                 "Hadley (1). Say what it gives with --date."),
                 (("1", "birth", "--source", "1", "--date", "1842"),
                  "Source 1 is cited 2 times for the birth of William Hadley "
                  "(1); say which with --ref: page 14, page 15."),
-                (("1", "birth", "--source", "1", "--remove", "--believe"),
+                (("1", "birth", "--source", "1", "--remove", "--believe",
+                  "date"),
                  "--remove can't go with"),
                 (("1", "birth", "--source", "1", "--ref", "page 14",
                   "--date", "1842", "--clear", "date"),
@@ -1153,31 +1199,39 @@ class SourceTest(KindredTestCase):
                 self.assertIn(message, self.fails("cite", *argv))
         page = self.ok("show", "1")
         self.assertIn("  Born          about 1842  Sedgley\n", page)
-        self.assertNotIn("1842  page", page)
+        self.assertNotIn("\u2713", page)
 
-    def test_removing_the_believed_citation_keeps_the_fact(self):
+    def test_removing_a_believed_citation_keeps_the_fact(self):
         self.cite_three_censuses()
-        self.ok("cite", "1", "birth", "--source", "4", "--believe")
+        self.ok("cite", "1", "birth", "--source", "4", "--believe", "date",
+                "--believe", "place")
         out = self.ok("cite", "1", "birth", "--source", "4", "--remove")
         self.assertTrue(out.startswith(
             "Removed the citation of source 4 (1861 census of Sedgley) for "
             "the birth of William Hadley (1).\n"
-            "The birth of William Hadley (1) no longer follows a source you "
-            "believe; its date and place stay as they are.\n\n"))
+            "The date and place of the birth of William Hadley (1) no longer "
+            "follow a source you believe, and stay as they are.\n\n"))
         self.assertIn("  Born          about 1843  Sedgley\n", out)
+
+        self.ok("cite", "1", "birth", "--source", "5", "--believe", "date")
+        out = self.ok("cite", "1", "birth", "--source", "5", "--remove")
+        self.assertIn("The date of the birth of William Hadley (1) no longer "
+                      "follows a source you believe, and stays as it is.\n",
+                      out)
 
     def test_source_page_shows_what_it_gives_and_which_are_believed(self):
         self.cite_three_censuses()
+        self.ok("cite", "1", "birth", "--source", "1", "--believe", "place")
         self.ok("cite", "2", "birth", "--source", "1", "--ref",
-                self.CENSUS_REF, "--date", "about 1819", "--believe")
+                self.CENSUS_REF, "--date", "about 1819", "--believe", "date")
         self.assertEqual(self.ok("source", "show", "1"),
                          "1851 census of Sedgley\n"
                          "Source 1\n"
                          "\n"
-                         "  1  William Hadley    Born  about 1842  Sedgley, "
-                         "Staffordshire  " + self.CENSUS_REF + "\n"
-                         "  2  Mary Ann Round  \u2713 Born  about 1819          "
-                         "                " + self.CENSUS_REF + "\n")
+                         "  1  William Hadley  Born  about 1842    Sedgley, "
+                         "Staffordshire \u2713  " + self.CENSUS_REF + "\n"
+                         "  2  Mary Ann Round  Born  about 1819 \u2713       "
+                         "                     " + self.CENSUS_REF + "\n")
 
     def test_no_sources_yet(self):
         self.ok("init", "--db", str(self.folder / "new.db"))
@@ -1228,15 +1282,45 @@ class UpgradeTest(KindredTestCase):
         conn.close()
 
         out = self.ok("cite", "--db", self.db, "1", "birth", "--source", "1",
-                      "--date", "3 Feb 1871", "--believe")
+                      "--date", "3 Feb 1871", "--believe", "date")
         self.assertTrue(out.startswith(
             "Added the date source 1 gives for the birth of Ellen Whitehouse "
             "(1): 3 Feb 1871.\n"
-            "Believed source 1 (1939 Register) for the birth of Ellen "
-            "Whitehouse (1).\n"
+            "Believed source 1 (1939 Register) for the date of the birth of "
+            "Ellen Whitehouse (1).\n"
             "Changed the birth date from 1870 to 3 Feb 1871.\n"))
-        self.assertIn("    \u2713 Source 1  3 Feb 1871  1939 Register, "
+        self.assertIn("      Source 1  3 Feb 1871 \u2713  1939 Register, "
                       "RG 101/5432C\n", out)
+
+    def test_believed_sources_are_kept_for_what_they_give(self):
+        conn = sqlite3.connect(self.db)
+        conn.executescript(db._SCHEMA_V1 + "".join(db._UPGRADES[:5]) + """
+            PRAGMA user_version = 6;
+            INSERT INTO person (id, name) VALUES (1, 'Ellen Whitehouse');
+            INSERT INTO event (id, person_id, kind, date, date_sort, place)
+                VALUES (1, 1, 'birth', 'Mar 1871', 18710300,
+                        'Dudley registration district'),
+                       (2, 1, 'death', '1950', 19500000, NULL);
+            INSERT INTO source (id, title) VALUES (1, 'Birth index'),
+                                                  (2, 'Burial register');
+            INSERT INTO citation (source_id, event_id, date, place, believed)
+                VALUES (1, 1, 'Mar 1871', 'Dudley registration district', 1),
+                       (2, 2, '1950', NULL, 1);
+        """)
+        conn.close()
+
+        page = self.ok("show", "--db", self.db, "1")
+        self.assertIn("      Source 1  Mar 1871 \u2713  Dudley registration "
+                      "district \u2713  Birth index\n", page)
+        self.assertIn("      Source 2  1950 \u2713" + " " * 38 +
+                      "Burial register\n", page)
+
+        out = self.ok("edit", "--db", self.db, "1", "--birth-place", "Tipton")
+        self.assertIn("The birth place no longer follows source 1 (Birth "
+                      "index), which gives Dudley registration district.\n",
+                      out)
+        self.assertIn("Mar 1871 \u2713  Dudley registration district  "
+                      "Birth index", out)
 
     def test_newer_database_is_refused(self):
         self.ok("init", "--db", self.db)

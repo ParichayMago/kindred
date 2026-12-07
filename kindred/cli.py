@@ -178,14 +178,16 @@ def _parser():
         description="Rest one of a person's facts on a source, with the "
                     "exact reference within it and the date and place the "
                     "source gives for it. A fact can rest on several "
-                    "sources, and one source on many facts. With --believe, "
-                    "the fact takes the date and place this source gives. "
+                    "sources, and one source on many facts. With --believe "
+                    "date or --believe place, the fact takes the date or "
+                    "place this source gives, so the date can come from one "
+                    "source and the place from another. "
                     "Running it again for a source already cited for the "
                     "fact changes the date or place given.",
         epilog=f"Dates can be written like {EXAMPLES}. Examples: kindred "
                f"cite 14 birth --source 1 --ref \"HO 107/2029 folio 112 page "
                f"14\" --date \"about 1842\" --place Sedgley; kindred cite 14 "
-               f"birth --source 4 --believe; kindred cite 24 marriage "
+               f"birth --source 4 --believe date; kindred cite 24 marriage "
                f"--spouse 25 --source 3 --ref \"entry 41\"; kindred cite 14 "
                f"birth --source 1 --remove")
     cite.add_argument("id", type=int, help="the person's number")
@@ -204,10 +206,12 @@ def _parser():
         "--clear", action="append", default=[], choices=["date", "place"],
         metavar="WHAT", help="forget the date or place recorded as given by "
                              "the source")
-    cite.add_argument("--believe", action="store_true",
-                      help="believe this source: the fact takes the date and "
-                           "place it gives, keeping any it doesn't give, and "
-                           "is shown that way everywhere")
+    cite.add_argument(
+        "--believe", action="append", default=[], nargs="?", const=None,
+        choices=db.PARTS, metavar="WHAT",
+        help="believe this source for the fact's date or place: the fact "
+             "takes what the source gives, and is shown that way everywhere "
+             "(give it twice to believe both)")
     cite.add_argument("--spouse", type=int, metavar="NUMBER",
                       help="for a marriage, the spouse's number; needed when "
                            "the person has more than one marriage")
@@ -667,22 +671,25 @@ def _print_source(source, out):
     found = sorted(source.citations, key=lambda row: (
         _family_order(row[0]), _KIND_ORDER.index(row[1]),
         row[2].reference or ""))
-    marks = any(citation.believed for _, _, citation in found)
-    rows = [(str(person.id), person.name,
-             (_believed_mark(citation) if marks else "") + labels[kind],
-             str(citation.date or ""), citation.place or "",
-             citation.reference or "")
+    rows = [(str(person.id), person.name, labels[kind])
+            + _given(citation) + (citation.reference or "",)
             for person, kind, citation in found]
     _print_table(_without_empty(rows, (3, 4)), out, right_aligned={0})
 
 
-def _believed_mark(citation):
-    return "\u2713 " if citation.believed else "  "
+def _given(citation):
+    """The date and place a source gives, each ticked if it's believed."""
+    tick = " \u2713"
+    return (str(citation.date or "") + (tick if citation.believed_date else ""),
+            (citation.place or "") + (tick if citation.believed_place else ""))
 
 
 def _cite(args, out):
     if args.spouse is not None and args.fact != "marriage":
         raise UsageError("--spouse only goes with a marriage.")
+    if None in args.believe:
+        raise UsageError(f"Say what you believe source {args.source} for: "
+                         f"--believe date, --believe place, or both.")
     if args.remove and (args.date or args.place or args.clear
                         or args.believe):
         raise UsageError("--remove can't go with --date, --place, --clear or "
@@ -709,13 +716,15 @@ def _cite(args, out):
             citations = "citation" if removed == 1 else f"{removed} citations"
             lines = [f"Removed the {citations} of {source} for {fact}."]
             if believed:
-                lines.append(f"{fact[0].upper()}{fact[1:]} no longer follows "
-                             f"a source you believe; its date and place stay "
-                             f"as they are.")
+                one = len(believed) == 1
+                lines.append(
+                    f"The {' and '.join(believed)} of {fact} no longer "
+                    f"follow{'s' if one else ''} a source you believe, and "
+                    f"stay{'s as it is' if one else ' as they are'}.")
         else:
             result = db.cite(conn, args.id, args.fact, args.source, reference,
                              args.spouse, date, place, set(args.clear),
-                             args.believe)
+                             set(args.believe))
             lines = _cite_lines(result)
         person = db.get_person(conn, args.id)
     finally:
@@ -734,10 +743,10 @@ def _cite_lines(result):
     for part, old, new in result.changes:
         lines.append(_change(f"{part} source {source.id} gives for {fact}",
                              old, new))
-    if result.believed:
-        instead = (f", instead of {result.instead_of}"
-                   if result.instead_of else "")
-        lines.append(f"Believed {source} for {fact}{instead}.")
+    for parts, before in result.believed:
+        instead = f", instead of {before}" if before else ""
+        lines.append(f"Believed {source} for the {' and '.join(parts)} of "
+                     f"{fact}{instead}.")
     lines += [_change(*change) for change in result.fact_changes]
     if not lines:
         lines.append(f"Nothing changed: {source} was already cited for "
@@ -894,8 +903,8 @@ def _lifespan(person):
 def _citation_rows(citations):
     """Rows for the sources a fact rests on, to go beneath it, with the date
     and place each gives beneath the fact's own."""
-    return [("  " + _believed_mark(c) + f"Source {c.source_id}",
-             str(c.date or ""), c.place or "", str(c)) for c in citations]
+    return [(f"    Source {c.source_id}",) + _given(c) + (str(c),)
+            for c in citations]
 
 
 def _without_empty(rows, columns):
