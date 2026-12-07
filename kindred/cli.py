@@ -78,6 +78,22 @@ def _parser():
                       help="the person's number, or all or part of their name")
     show.set_defaults(run=_show)
 
+    ancestors = commands.add_parser(
+        "ancestors", parents=[db_option],
+        help="show a chart of a person's ancestors",
+        description="Show a chart of a person's parents, grandparents and "
+                    "so on, as far back as they are recorded, with the "
+                    "years each was born and died. Fathers are above and "
+                    "mothers below. Where one parent is recorded and the "
+                    "other isn't, the gap is marked. Choose the person by "
+                    "number or name, as with show.",
+        epilog="Examples: kindred ancestors 1; "
+               "kindred ancestors helen hadley")
+    ancestors.add_argument(
+        "who", nargs="+", metavar="NUMBER or NAME",
+        help="the person's number, or all or part of their name")
+    ancestors.set_defaults(run=_ancestors)
+
     find = commands.add_parser(
         "find", parents=[db_option], help="find people by name or place",
         description="Find people whose name matches, or with --place, "
@@ -355,29 +371,88 @@ def _place_option(text):
 
 
 def _show(args, out):
-    text = " ".join(args.who)
     conn = db.open_existing(_db_path(args))
     try:
-        if text.strip().isdigit():
-            person = db.get_person(conn, int(text))
-            if person is None:
-                raise UsageError(f"There is no person {int(text)}.")
-        else:
-            found = _people_named(conn, text)
-            if not found:
-                raise UsageError(f'No one\'s name matches "{text}".')
-            exact = [p for p in found if query_words(p.name) == _words(text)]
-            if len(exact) == 1:
-                found = exact
-            if len(found) > 1:
-                print(f'{len(found)} people match "{text}". Choose one by '
-                      f'number, e.g. kindred show {found[0].id}\n', file=out)
-                _print_people(found, out)
-                return
-            person = db.get_person(conn, found[0].id)
+        person_id = _chosen_person(conn, args.who, "show", out)
+        if person_id is None:
+            return
+        person = db.get_person(conn, person_id)
     finally:
         conn.close()
     _print_page(person, out)
+
+
+def _chosen_person(conn, who, command, out):
+    """The number of the person given by number or by name, or None when
+    several names match, once they have been listed to choose from."""
+    text = " ".join(who)
+    if text.strip().isdigit():
+        if db.get_person(conn, int(text)) is None:
+            raise UsageError(f"There is no person {int(text)}.")
+        return int(text)
+    found = _people_named(conn, text)
+    if not found:
+        raise UsageError(f'No one\'s name matches "{text}".')
+    exact = [p for p in found if query_words(p.name) == _words(text)]
+    if len(exact) == 1:
+        found = exact
+    if len(found) > 1:
+        print(f'{len(found)} people match "{text}". Choose one by '
+              f'number, e.g. kindred {command} {found[0].id}\n', file=out)
+        _print_people(found, out)
+        return None
+    return found[0].id
+
+
+def _ancestors(args, out):
+    conn = db.open_existing(_db_path(args))
+    try:
+        person_id = _chosen_person(conn, args.who, "ancestors", out)
+        if person_id is None:
+            return
+        person = db.get_ancestors(conn, person_id)
+    finally:
+        conn.close()
+    if not person.parents:
+        print(f"No parents are recorded for {person}.", file=out)
+        return
+    lines, _ = _chart(person, set())
+    for line in lines:
+        print(line, file=out)
+
+
+def _chart(person, shown):
+    """The lines of a chart of a person and their ancestors, with the father's
+    side above them and the mother's below, and which line is the person's.
+
+    Someone already in the chart by another line is shown again, but their
+    ancestors aren't repeated.
+    """
+    label = f"{person}  {_lifespan(person)}".rstrip()
+    if person.id in shown or not person.parents:
+        if person.parents:
+            label += "  (ancestors shown above)"
+        return [label], 0
+    shown.add(person.id)
+    above = _chart_branch(person, "father", shown,
+                          ("    ", "\u250c\u2500\u2500 ", "\u2502   "))
+    below = _chart_branch(person, "mother", shown,
+                          ("\u2502   ", "\u2514\u2500\u2500 ", "    "))
+    return above + [label] + below, len(above)
+
+
+def _chart_branch(person, role, shown, prefixes):
+    """The chart of one parent's side, joined to the person by a line: the
+    prefixes go before the lines above the parent's, the parent's own line,
+    and the lines below it."""
+    parent = person.parents.get(role)
+    if parent is None:
+        lines, at = [f"{role.capitalize()} not recorded"], 0
+    else:
+        lines, at = _chart(parent, shown)
+    before, here, after = prefixes
+    return [(before if i < at else here if i == at else after) + line
+            for i, line in enumerate(lines)]
 
 
 def _find(args, out):

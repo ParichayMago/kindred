@@ -458,6 +458,29 @@ def _citation(source_id, title, reference, date, place, believed_date,
                     bool(believed_date), bool(believed_place), text)
 
 
+def get_ancestors(conn, person_id):
+    """A person with their parents, and their parents' parents, as far back
+    as they are recorded, each with their events. Someone descended from by
+    more than one line is the same Person each time they appear.
+    """
+    ancestors = (
+        "WITH RECURSIVE ancestor(id) AS ("
+        "  SELECT ?"
+        "  UNION"
+        "  SELECT parent.parent_id FROM parent"
+        "  JOIN ancestor ON parent.child_id = ancestor.id)"
+        " SELECT id FROM ancestor")
+    people = _load(conn, [row[0] for row in conn.execute(ancestors,
+                                                          (person_id,))])
+    if person_id not in people:
+        return None
+    for child_id, role, parent_id in conn.execute(
+            f"SELECT child_id, role, parent_id FROM parent"
+            f" WHERE child_id IN ({ancestors})", (person_id,)):
+        people[child_id].parents[role] = people[parent_id]
+    return people[person_id]
+
+
 def list_people(conn):
     """Everyone, with their events, in the order they were added."""
     people = {row[0]: Person(*row) for row in conn.execute(

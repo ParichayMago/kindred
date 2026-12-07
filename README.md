@@ -122,6 +122,31 @@ date when there is no birth date. People with neither come after the rest of
 their surname, and people with a one-word name such as "Mary" come at the very
 end.
 
+## Ancestors
+
+See a person's ancestors as a chart: their parents, grandparents and so on,
+as far back as they are recorded, each with the years they were born and
+died. Each father is above his child and each mother below, joined by lines.
+Where one parent is recorded and the other isn't, the gap is marked:
+
+    kindred ancestors 1
+
+        ┌── William Hadley (4)  1871–1930
+    ┌── Arthur Hadley (2)  abt 1898–1962
+    │   │   ┌── Father not recorded
+    │   └── Lucy Bate (5)  bap 1873
+    │       └── Hannah Bate (7)
+    Helen Margaret Hadley (1)  b. 1931
+    │   ┌── Thomas Parkes (6)  b. 1870
+    └── Edith Annie Parkes (3)  1901–1975
+        └── Mother not recorded
+
+A line ends at someone with no parents recorded. The years are given as in
+`list`. Someone descended from by more than one line, as when cousins marry,
+is shown each time, but their ancestors only the first time, marked
+"(ancestors shown above)" after that. Like `show`, `ancestors` takes a name
+as well as a number.
+
 ## Finding people
 
 Find people by any part of their name. Capitals, accents and apostrophes don't

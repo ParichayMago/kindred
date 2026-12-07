@@ -258,6 +258,87 @@ class ParentsTest(KindredTestCase):
         self.assertNotIn("Mother", page)
 
 
+class AncestorsTest(KindredTestCase):
+
+    def setUp(self):
+        super().setUp()
+        os.environ["KINDRED_DB"] = self.db
+        self.ok("init")
+        for argv in [
+                ("Helen Margaret Hadley", "--birth-date", "1931"),    # 1
+                ("Arthur Hadley", "--birth-date", "about 1898",
+                 "--death-date", "1962"),                             # 2
+                ("Edith Annie Parkes", "--birth-date", "3 Mar 1901",
+                 "--death-date", "1975"),                             # 3
+                ("William Hadley", "--birth-date", "1871",
+                 "--death-date", "1930"),                             # 4
+                ("Lucy Bate", "--baptism-date", "1873"),             # 5
+                ("Thomas Parkes", "--birth-date", "1870"),           # 6
+                ("Hannah Bate",)]:                                    # 7
+            self.ok("add", *argv)
+        self.ok("parents", "1", "--father", "2", "--mother", "3")
+        self.ok("parents", "2", "--father", "4", "--mother", "5")
+        self.ok("parents", "3", "--father", "6")
+        self.ok("parents", "5", "--mother", "7")
+
+    def test_chart_goes_back_as_far_as_recorded_and_marks_gaps(self):
+        self.assertEqual(
+            self.ok("ancestors", "1"),
+            "    ┌── William Hadley (4)  1871–1930\n"
+            "┌── Arthur Hadley (2)  abt 1898–1962\n"
+            "│   │   ┌── Father not recorded\n"
+            "│   └── Lucy Bate (5)  bap 1873\n"
+            "│       └── Hannah Bate (7)\n"
+            "Helen Margaret Hadley (1)  b. 1931\n"
+            "│   ┌── Thomas Parkes (6)  b. 1870\n"
+            "└── Edith Annie Parkes (3)  1901–1975\n"
+            "    └── Mother not recorded\n")
+
+    def test_only_the_ancestors_are_shown(self):
+        self.assertEqual(
+            self.ok("ancestors", "3"),
+            "┌── Thomas Parkes (6)  b. 1870\n"
+            "Edith Annie Parkes (3)  1901–1975\n"
+            "└── Mother not recorded\n")
+
+    def test_by_name(self):
+        self.assertEqual(self.ok("ancestors", "helen", "hadley"),
+                         self.ok("ancestors", "1"))
+        out = self.ok("ancestors", "hadley")
+        self.assertIn("Choose one by number, e.g. kindred ancestors", out)
+        self.assertNotIn("─", out)
+
+    def test_no_parents_recorded(self):
+        self.assertEqual(self.ok("ancestors", "7"),
+                         "No parents are recorded for Hannah Bate (7).\n")
+
+    def test_unknown_person(self):
+        self.assertIn("no person 99", self.fails("ancestors", "99"))
+        self.assertIn("No one's name matches", self.fails("ancestors", "zed"))
+
+    def test_ancestor_by_two_lines_has_their_ancestors_shown_once(self):
+        for name in ("John Round", "Ann Hill", "Mary Round"):  # 8, 9, 10
+            self.ok("add", name)
+        self.ok("parents", "10", "--father", "8", "--mother", "9")
+        self.ok("parents", "4", "--mother", "10")
+        self.ok("parents", "3", "--mother", "10")
+        self.assertEqual(
+            self.ok("ancestors", "1"),
+            "        ┌── Father not recorded\n"
+            "    ┌── William Hadley (4)  1871–1930\n"
+            "    │   │   ┌── John Round (8)\n"
+            "    │   └── Mary Round (10)\n"
+            "    │       └── Ann Hill (9)\n"
+            "┌── Arthur Hadley (2)  abt 1898–1962\n"
+            "│   │   ┌── Father not recorded\n"
+            "│   └── Lucy Bate (5)  bap 1873\n"
+            "│       └── Hannah Bate (7)\n"
+            "Helen Margaret Hadley (1)  b. 1931\n"
+            "│   ┌── Thomas Parkes (6)  b. 1870\n"
+            "└── Edith Annie Parkes (3)  1901–1975\n"
+            "    └── Mary Round (10)  (ancestors shown above)\n")
+
+
 class MarriageTest(KindredTestCase):
 
     def setUp(self):
